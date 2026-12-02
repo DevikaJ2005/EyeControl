@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { RidgeRegression } from '../eyeTracking/RidgeRegression';
 import { OneEuroFilter, OneEuroFilter2D } from '../interaction/OneEuroFilter';
 import { GazeConfidence } from '../eyeTracking/GazeConfidence';
@@ -12,7 +12,8 @@ import { CalibrationPoints } from '../calibration/CalibrationPoints';
 import { CalibrationValidator } from '../calibration/CalibrationValidator';
 import { CoordinateManager } from '../calibration/CoordinateManager';
 import { GazeModel } from '../eyeTracking/GazeModel';
-import { applyGazeInversion } from '../eyeTracking/EyeTracker';
+import { applyGazeInversion, EyeTracker } from '../eyeTracking/EyeTracker';
+import { FaceLandmarkerService } from '../vision/FaceLandmarker';
 import { AdaptiveEyeRegionTracker } from '../vision/AdaptiveEyeRegionTracker';
 import { NormalizedLandmark, CalibrationResult, CalibrationSample, EyeFeatureVector, CentralBaselineData, TrackingConfigMode } from '../types/tracking';
 
@@ -134,6 +135,22 @@ describe('GazeConfidence & BlinkDetector Unit Tests', () => {
 });
 
 describe('DwellEngine State & Selection Rearming Unit Tests', () => {
+  it('counts only observable dwell time across a blink', () => {
+    const selections: string[] = [];
+    const dwell = new DwellEngine({ dwellTimeMs: 1000 }, id => selections.push(id));
+    const reliable = {
+      confidence: 1, isReliable: true, isBlinking: false,
+      isFaceLost: false, isPoseExtreme: false, isOutOfBounds: false,
+    };
+    dwell.update('target', reliable, 0);
+    dwell.update('target', reliable, 700);
+    dwell.update('target', { ...reliable, isBlinking: true, isReliable: false }, 750);
+    dwell.update('target', reliable, 1100);
+    expect(selections).toEqual([]);
+    dwell.update('target', reliable, 1350);
+    expect(selections).toEqual(['target']);
+  });
+
   it('correctly manages dwell progression, completion, and rearming lockout', () => {
     let selectedId: string | null = null;
     const dwell = new DwellEngine({ dwellTimeMs: 1000 }, (id) => {
@@ -634,6 +651,62 @@ describe('AdaptiveEyeRegionTracker Unit Tests', () => {
 
     expect(eye?.leftIrisCenter.y).toBeCloseTo(0.43, 5);
     expect(diagnostic?.leftIris.y).toBeCloseTo(0.43, 5);
+  });
+
+  it('rejects the near-closed eyelid geometry that amplified the archived iris ratio', () => {
+    const landmarks = createMockLandmarks();
+    const upper = 0.4;
+    const span = 0.000243485;
+    landmarks[386] = { x: 0.4, y: upper, z: 0 };
+    landmarks[374] = { x: 0.4, y: upper + span, z: 0 };
+    const outlierY = upper + 0.42 * span + (-12.0747 - 0.5) * span;
+    for (const index of [474, 475, 476, 477]) {
+      landmarks[index] = { x: 0.4, y: outlierY, z: 0 };
+    }
+    const eyes = EyeFeatureExtractor.extractEyeLandmarks(landmarks)!;
+    expect(eyes.hasReliableIrisGeometry).toBe(false);
+    expect(eyes.leftNormalizedIris.y).toBe(0.5);
+    const pose = { yaw: 0, pitch: 0, roll: 0, translation: { x: 0, y: 0, z: 0 } };
+    expect(EyeFeatureExtractor.buildFeatureVector(landmarks, pose)).toBeNull();
+    const confidence = new GazeConfidence().evaluate(true, eyes, pose, { x: 0.5, y: 0.5 }, null, true);
+    expect(confidence.isReliable).toBe(false);
+    expect(confidence.isBlinking).toBe(false);
+  });
+
+  it('holds the cursor through invalid predictions and seeds recovery with the next valid frame', () => {
+    const service = FaceLandmarkerService.getInstance();
+    vi.spyOn(service, 'detectVideoFrame').mockReturnValue({
+      faceLandmarks: [createMockLandmarks().map(point => ({ ...point, visibility: 1 }))],
+      faceBlendshapes: [],
+      facialTransformationMatrixes: [],
+    });
+    vi.spyOn(CoordinateManager, 'getViewport').mockReturnValue({
+      width: 1000, height: 600, devicePixelRatio: 1, scrollX: 0, scrollY: 0,
+    });
+    vi.spyOn(HeadPoseEstimator, 'estimate').mockReturnValue({
+      yaw: 0, pitch: 0, roll: 0, translation: { x: 0, y: 0, z: 0 },
+    });
+    try {
+      const model = new GazeModel();
+      vi.spyOn(model, 'getIsTrained').mockReturnValue(true);
+      vi.spyOn(model, 'getLastCalibrationResult').mockReturnValue({ passed: true } as CalibrationResult);
+      const predict = vi.fn((x: number) => ({ normalized: { x, y: 0.5 }, pixel: { x: x * 1000, y: 300 } }));
+      const tracker = new EyeTracker(model, 'standard', { predict: () => predict(point) });
+      const video = { videoWidth: 640, videoHeight: 480 } as HTMLVideoElement;
+      let point = 0.25;
+      tracker.start();
+      expect(tracker.processFrame(video, 0)?.filteredX).toBe(250);
+      point = 120;
+      const offScreen = tracker.processFrame(video, 33);
+      expect(offScreen?.filteredX).toBe(250);
+      expect(offScreen?.confidence.isReliable).toBe(false);
+      point = NaN;
+      expect(tracker.processFrame(video, 66)?.filteredX).toBe(250);
+      point = 0.75;
+      expect(tracker.processFrame(video, 100)?.filteredX).toBe(750);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it('adaptively expands ROI context margin when user moves further away from camera', () => {

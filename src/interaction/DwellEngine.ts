@@ -41,6 +41,7 @@ export class DwellEngine {
   private lastLeaveTime: number = 0;
   private savedProgress: number = 0;
   private isDuringGracePeriod: boolean = false;
+  private blinkPauseStart: number | null = null;
 
   constructor(config?: Partial<AdaptiveDwellConfig>, onSelect?: (targetId: string) => void) {
     if (config) this.config = { ...this.config, ...config };
@@ -77,14 +78,22 @@ export class DwellEngine {
     now: number = performance.now()
   ): void {
     // 1. If face is completely lost, extreme pose, or out of screen bounds: cancel immediately for safety
-    if (confidence.isFaceLost || confidence.isOutOfBounds || confidence.isPoseExtreme) {
+    if (confidence.isFaceLost || confidence.isOutOfBounds || confidence.isPoseExtreme ||
+        (!confidence.isReliable && !confidence.isBlinking)) {
       this.resetDwell();
       return;
     }
 
     // 2. If user is blinking: natural blinks last 100-250ms, pause without resetting
     if (confidence.isBlinking) {
+      if (this.state === 'dwelling') this.blinkPauseStart ??= now;
       return;
+    }
+    if (this.blinkPauseStart !== null) {
+      const paused = Math.max(0, now - this.blinkPauseStart);
+      this.dwellStartTime += paused;
+      if (this.isDuringGracePeriod) this.lastLeaveTime += paused;
+      this.blinkPauseStart = null;
     }
 
     // 3. If no target is hovered (gaze departed or micro-saccade)
@@ -186,6 +195,7 @@ export class DwellEngine {
     this.currentTargetId = null;
     this.state = 'idle';
     this.dwellStartTime = 0;
+    this.blinkPauseStart = null;
     this.savedProgress = 0;
     this.isDuringGracePeriod = false;
     this.lastLeaveTime = 0;

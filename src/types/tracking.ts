@@ -120,6 +120,7 @@ export interface NormalizedLandmark {
 }
 
 export interface EyeLandmarks {
+  hasReliableIrisGeometry?: boolean;
   // Left eye
   leftIrisCenter: Point2D;
   leftInnerCorner: Point2D;

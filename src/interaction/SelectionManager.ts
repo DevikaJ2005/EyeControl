@@ -152,6 +152,7 @@ export class SelectionManager {
     // 0. Mandatory Safety Gate: cancel selection on tracking loss, uncalibrated state, or non-blink unreliability
     if (
       blockedStatus ||
+      !Number.isFinite(point.x) || !Number.isFinite(point.y) ||
       confidence.isFaceLost ||
       confidence.isOutOfBounds ||
       confidence.isPoseExtreme ||

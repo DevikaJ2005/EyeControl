@@ -71,9 +71,11 @@ export class GazeConfidence {
     }
 
     // 2. Blink check (either eye closed below threshold)
-    const isBlinking =
-      eyes.leftOpenness < this.thresholds.blinkOpennessThreshold ||
-      eyes.rightOpenness < this.thresholds.blinkOpennessThreshold;
+    const leftClosed = eyes.leftOpenness < this.thresholds.blinkOpennessThreshold;
+    const rightClosed = eyes.rightOpenness < this.thresholds.blinkOpennessThreshold;
+    const isBlinking = eyes.hasReliableIrisGeometry === false
+      ? leftClosed && rightClosed
+      : leftClosed || rightClosed;
 
     if (isBlinking) {
       return {
@@ -85,6 +87,20 @@ export class GazeConfidence {
         isPoseExtreme: false,
         isOutOfBounds: false,
         systemStatus: 'temporarily_unavailable',
+      };
+    }
+
+    if (eyes.hasReliableIrisGeometry === false || !Number.isFinite(eyes.leftOpenness) ||
+        !Number.isFinite(eyes.rightOpenness) || ![headPose.yaw, headPose.pitch, headPose.roll].every(Number.isFinite)) {
+      return {
+        confidence: 0,
+        isReliable: false,
+        reason: 'Unstable eye geometry or head pose',
+        isBlinking: false,
+        isFaceLost: false,
+        isPoseExtreme: false,
+        isOutOfBounds: false,
+        systemStatus: 'eyes_not_detected',
       };
     }
 

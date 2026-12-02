@@ -5,7 +5,7 @@
  * Strictly checks out-of-bounds predictions and calibration validation state.
  */
 
-import { GazePrediction, EyeLandmarks, HeadPose, Point2D, CentralBaselineData, TrackingConfigMode } from '../types/tracking';
+import { GazePrediction, EyeLandmarks, HeadPose, Point2D, CentralBaselineData, TrackingConfigMode, EyeFeatureVector, NormalizedLandmark } from '../types/tracking';
 import { FaceLandmarkerService } from '../vision/FaceLandmarker';
 import { EyeFeatureExtractor } from '../vision/EyeFeatureExtractor';
 import { HeadPoseEstimator } from '../vision/HeadPoseEstimator';
@@ -16,6 +16,12 @@ import { OneEuroFilter2D } from '../interaction/OneEuroFilter';
 import { CoordinateManager } from '../calibration/CoordinateManager';
 
 export type GazeListener = (prediction: GazePrediction) => void;
+export interface GazePredictor {
+  predict(
+    features: EyeFeatureVector,
+    frame: { video: HTMLVideoElement; landmarks: NormalizedLandmark[]; timestamp: number },
+  ): ReturnType<GazeModel['predict']>;
+}
 
 export function applyGazeInversion(point: Point2D, invertX: boolean, invertY: boolean): Point2D {
   return {
@@ -40,7 +46,11 @@ export class EyeTracker {
   private invertX: boolean = false;
   private invertY: boolean = false;
 
-  constructor(gazeModel: GazeModel, configMode: TrackingConfigMode = 'adaptive_dual_view') {
+  constructor(
+    gazeModel: GazeModel,
+    configMode: TrackingConfigMode = 'adaptive_dual_view',
+    private readonly predictor: GazePredictor = gazeModel,
+  ) {
     this.landmarkerService = FaceLandmarkerService.getInstance();
     this.gazeModel = gazeModel;
     this.confidenceEstimator = new GazeConfidence();
@@ -126,6 +136,7 @@ export class EyeTracker {
     const isCalibrationValidated = this.gazeModel.getIsTrained() && (this.gazeModel.getLastCalibrationResult()?.passed ?? false);
 
     if (!hasFace) {
+      this.filter.reset();
       this.adaptiveTracker.processFrame(null, null, video.videoWidth || 640, video.videoHeight || 480, {
         faceDetectionMs,
       });
@@ -178,22 +189,27 @@ export class EyeTracker {
     let rawX = defaultCenter.x;
     let rawY = defaultCenter.y;
     let normPos: Point2D | null = null;
+    let invalidModelPrediction = false;
 
     if (featureVector && this.gazeModel.getIsTrained()) {
       try {
-        const pred = this.gazeModel.predict(featureVector);
+        const pred = this.predictor.predict(featureVector, { video, landmarks, timestamp });
         if (Number.isFinite(pred.normalized.x) && Number.isFinite(pred.normalized.y) && Number.isFinite(pred.pixel.x) && Number.isFinite(pred.pixel.y)) {
           normPos = applyGazeInversion(pred.normalized, this.invertX, this.invertY);
           const pixel = CoordinateManager.normalizedToViewportPixels(normPos, vp);
           rawX = pixel.x;
           rawY = pixel.y;
+        } else {
+          invalidModelPrediction = true;
         }
       } catch (err) {
+        invalidModelPrediction = true;
         console.warn('GazeModel prediction error, falling back safely:', err);
       }
     }
 
-    if (!normPos && eyeLandmarks) {
+    if (!normPos && !invalidModelPrediction && eyeLandmarks?.hasReliableIrisGeometry &&
+        [headPose.yaw, headPose.pitch].every(Number.isFinite)) {
       // Robust Geometric Gaze + Head Compensation Engine:
       // High-resolution Differential Iris-in-Canthus Vector
       const leftWeight = eyeLandmarks.leftOpenness > 0.08 ? 1.0 : 0.0;
@@ -260,6 +276,14 @@ export class EyeTracker {
       isCalibrationValidated
     );
 
+    const hasFinitePosition = normPos !== null && Number.isFinite(rawX) && Number.isFinite(rawY);
+    if (!confidence.isBlinking && !hasFinitePosition && confidence.systemStatus !== 'eyes_not_detected') {
+      confidence.isReliable = false;
+      confidence.confidence = 0;
+      confidence.systemStatus = 'temporarily_unavailable';
+      confidence.reason = 'Invalid gaze prediction';
+    }
+
     // In Adaptive Dual-View mode, enforce strict eye ROI reliability:
     // Suspend selection and mark unreliable if eye regions are lost or unstable
     if (this.adaptiveTracker.getConfigMode() === 'adaptive_dual_view') {
@@ -270,20 +294,19 @@ export class EyeTracker {
       }
     }
 
-    // 5. Apply OneEuroFilter whenever face is tracked and user is not blinking
+    // Retain the geometric preview during calibration without enabling selection.
     let filteredX = rawX;
     let filteredY = rawY;
-
-    if (!confidence.isFaceLost && !confidence.isBlinking) {
+    if (hasFinitePosition && (confidence.isReliable || confidence.systemStatus === 'calibration_required')) {
       const filtered = this.filter.filter(rawX, rawY, timestamp);
       filteredX = filtered.x;
       filteredY = filtered.y;
-    } else if (this.lastPrediction) {
-      // Freeze position during blinks or when face is completely lost rather than jumping wildly
-      filteredX = this.lastPrediction.filteredX;
-      filteredY = this.lastPrediction.filteredY;
-      rawX = this.lastPrediction.rawX;
-      rawY = this.lastPrediction.rawY;
+    } else {
+      if (!confidence.isBlinking) this.filter.reset();
+      filteredX = this.lastPrediction?.filteredX ?? defaultCenter.x;
+      filteredY = this.lastPrediction?.filteredY ?? defaultCenter.y;
+      rawX = this.lastPrediction?.rawX ?? defaultCenter.x;
+      rawY = this.lastPrediction?.rawY ?? defaultCenter.y;
     }
 
     const normalizedX = vp.width > 0 ? filteredX / vp.width : 0.5;

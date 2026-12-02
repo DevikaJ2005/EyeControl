@@ -52,7 +52,9 @@ export class EyeFeatureExtractor {
     const center = landmarks[centerIndex];
     const ring = [1, 2, 3, 4].map(offset => landmarks[centerIndex + offset]);
     if (!center || ring.some(point => !point || !Number.isFinite(point.x) || !Number.isFinite(point.y))) {
-      return center ? { x: center.x, y: center.y } : { x: 0.5, y: 0.5 };
+      return center && Number.isFinite(center.x) && Number.isFinite(center.y)
+        ? { x: center.x, y: center.y }
+        : { x: 0.5, y: 0.5 };
     }
 
     return {
@@ -99,8 +101,6 @@ export class EyeFeatureExtractor {
     const leftCenterY = leftUpper.y * 0.58 + leftLower.y * 0.42;
     const leftSpanX = Math.abs(leftOuter.x - leftInner.x);
     const leftSpanY = Math.abs(leftLower.y - leftUpper.y);
-    const leftNormX = leftSpanX > 1e-5 ? 0.5 + (leftIris.x - leftCenterX) / leftSpanX : 0.5;
-    const leftNormY = leftSpanY > 1e-5 ? 0.5 + (leftIris.y - leftCenterY) / leftSpanY : 0.5;
 
     // Right eye (person's anatomical right, camera left)
     const rightCenterX = (rightInner.x + rightOuter.x) / 2;
@@ -108,8 +108,20 @@ export class EyeFeatureExtractor {
     const rightCenterY = rightUpper.y * 0.58 + rightLower.y * 0.42;
     const rightSpanX = Math.abs(rightInner.x - rightOuter.x);
     const rightSpanY = Math.abs(rightLower.y - rightUpper.y);
-    const rightNormX = rightSpanX > 1e-5 ? 0.5 + (rightIris.x - rightCenterX) / rightSpanX : 0.5;
-    const rightNormY = rightSpanY > 1e-5 ? 0.5 + (rightIris.y - rightCenterY) / rightSpanY : 0.5;
+    const normalize = (position: number, center: number, span: number, eyeWidth: number): number | null => {
+      if (!Number.isFinite(span) || span <= Math.max(1e-5, eyeWidth * 0.04)) return null;
+      const offset = (position - center) / span;
+      return Number.isFinite(offset) && Math.abs(offset) <= 0.8 ? 0.5 + offset : null;
+    };
+    const hasIris = (index: number): boolean => {
+      const finite = (point?: NormalizedLandmark) =>
+        !!point && Number.isFinite(point.x) && Number.isFinite(point.y);
+      return finite(landmarks[index]) || [1, 2, 3, 4].every(offset => finite(landmarks[index + offset]));
+    };
+    const leftNormX = normalize(leftIris.x, leftCenterX, leftSpanX, leftWidth);
+    const leftNormY = normalize(leftIris.y, leftCenterY, leftSpanY, leftWidth);
+    const rightNormX = normalize(rightIris.x, rightCenterX, rightSpanX, rightWidth);
+    const rightNormY = normalize(rightIris.y, rightCenterY, rightSpanY, rightWidth);
 
     // Inter-pupillary distance normalized by face width
     const faceLeft = landmarks[this.FACE_LEFT];
@@ -127,7 +139,7 @@ export class EyeFeatureExtractor {
       leftEyeWidth: leftWidth,
       leftEyeHeight: leftHeight,
       leftOpenness,
-      leftNormalizedIris: { x: leftNormX, y: leftNormY },
+      leftNormalizedIris: { x: leftNormX ?? 0.5, y: leftNormY ?? 0.5 },
 
       rightIrisCenter: { x: rightIris.x, y: rightIris.y },
       rightInnerCorner: { x: rightInner.x, y: rightInner.y },
@@ -137,7 +149,9 @@ export class EyeFeatureExtractor {
       rightEyeWidth: rightWidth,
       rightEyeHeight: rightHeight,
       rightOpenness,
-      rightNormalizedIris: { x: rightNormX, y: rightNormY },
+      rightNormalizedIris: { x: rightNormX ?? 0.5, y: rightNormY ?? 0.5 },
+      hasReliableIrisGeometry: hasIris(this.LEFT_IRIS_CENTER) && hasIris(this.RIGHT_IRIS_CENTER) &&
+        [leftNormX, leftNormY, rightNormX, rightNormY].every(value => value !== null),
 
       normalizedIpd,
     };
@@ -152,7 +166,7 @@ export class EyeFeatureExtractor {
     timestamp: number = Date.now()
   ): EyeFeatureVector | null {
     const eyes = this.extractEyeLandmarks(landmarks);
-    if (!eyes) return null;
+    if (!eyes || !eyes.hasReliableIrisGeometry) return null;
 
     const faceTop = landmarks[this.FACE_TOP];
     const faceBottom = landmarks[this.FACE_BOTTOM];
