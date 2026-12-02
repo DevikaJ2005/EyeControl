@@ -121,18 +121,24 @@ export class HeadTracker {
     const screenH = window.innerHeight;
     const rawTarget = this.pointer.mapToScreen(currentPose, screenW, screenH);
 
-    // Confidence: High if face is detected and pose is within tracking range
+    // Confidence: High if face is detected, neutral posture is calibrated, and pose is within tracking range
     const maxSafeRotation = 0.65; // ~37 degrees
     const isExtreme = Math.abs(currentPose.yaw) > maxSafeRotation || Math.abs(currentPose.pitch) > maxSafeRotation;
+    const isCalibrated = !!this.neutralPose;
 
     const conf: GazeConfidenceResult = {
-      confidence: isExtreme ? 0.35 : 0.95,
-      isReliable: !isExtreme,
-      reason: isExtreme ? 'Head turned too far' : undefined,
+      confidence: isExtreme ? 0.35 : (isCalibrated ? 0.95 : 0.3),
+      isReliable: !isExtreme && isCalibrated,
+      reason: isExtreme
+        ? 'Head turned too far'
+        : (!isCalibrated ? 'Head neutral posture calibration required' : undefined),
       isBlinking: false,
       isFaceLost: false,
       isPoseExtreme: isExtreme,
       isOutOfBounds: false,
+      systemStatus: isExtreme
+        ? 'temporarily_unavailable'
+        : (isCalibrated ? 'validated_tracking' : 'calibration_required'),
     };
 
     let filteredX = rawTarget.x;

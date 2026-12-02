@@ -8,16 +8,18 @@
 
 import React, { useEffect } from 'react';
 import { DwellButton } from './DwellButton';
-import { Moon, Play, Sparkles } from 'lucide-react';
+import { Moon, Play, Sparkles, AlertOctagon } from 'lucide-react';
 
 interface RestModeOverlayProps {
   isOpen: boolean;
   onResume: () => void;
+  onTriggerSos?: () => void;
 }
 
 export const RestModeOverlay: React.FC<RestModeOverlayProps> = ({
   isOpen,
   onResume,
+  onTriggerSos,
 }) => {
   // Allow Spacebar or Escape key as secondary caregiver shortcut
   useEffect(() => {
@@ -99,24 +101,46 @@ export const RestModeOverlay: React.FC<RestModeOverlayProps> = ({
       </p>
 
       {/* Primary Hands-Free Dwell Wake Button */}
-      <DwellButton
-        id="btn-wake-up"
-        onClick={onResume}
-        allowInRestMode={true}
-        variant="primary"
-        size="large"
-        ariaLabel="Wake up and resume tracking"
-        style={{
-          minHeight: '84px',
-          minWidth: '320px',
-          fontSize: '1.35rem',
-          boxShadow: '0 8px 32px rgba(66, 104, 90, 0.6)',
-          border: '3px solid #8CE4B2',
-        }}
-      >
-        <Play size={28} fill="currentColor" />
-        <span>Wake Up & Resume Control</span>
-      </DwellButton>
+      <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', justifyContent: 'center' }}>
+        <DwellButton
+          id="btn-wake-up"
+          onClick={onResume}
+          allowInRestMode={true}
+          variant="primary"
+          size="large"
+          ariaLabel="Wake up and resume tracking"
+          style={{
+            minHeight: '84px',
+            minWidth: '320px',
+            fontSize: '1.35rem',
+            boxShadow: '0 8px 32px rgba(66, 104, 90, 0.6)',
+            border: '3px solid #8CE4B2',
+          }}
+        >
+          <Play size={28} fill="currentColor" />
+          <span>Wake Up & Resume Control</span>
+        </DwellButton>
+
+        {onTriggerSos && (
+          <DwellButton
+            id="rest-btn-sos"
+            onClick={onTriggerSos}
+            allowInRestMode={true}
+            variant="emergency"
+            size="large"
+            ariaLabel="Open Emergency SOS alert"
+            style={{
+              minHeight: '84px',
+              minWidth: '200px',
+              fontSize: '1.25rem',
+              fontWeight: 800,
+            }}
+          >
+            <AlertOctagon size={26} />
+            <span>Emergency SOS</span>
+          </DwellButton>
+        )}
+      </div>
 
       <div
         style={{

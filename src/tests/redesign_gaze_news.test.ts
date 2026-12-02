@@ -8,7 +8,7 @@
  * 5. OneEuroFilter2D fixation stabilization & deadband
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { DwellEngine } from '../interaction/DwellEngine';
 import { SelectionManager } from '../interaction/SelectionManager';
 import { OneEuroFilter2D } from '../interaction/OneEuroFilter';
@@ -188,16 +188,51 @@ describe('Redesign, Gaze Jitter & News System', () => {
   });
 
   describe('4. India Today News Service', () => {
-    it('returns structured India Today headlines with real date and segmented paragraphs', async () => {
-      const newsService = IndiaTodayNewsService.getInstance();
-      const articles = await newsService.getLatestHeadlines();
+    afterEach(() => {
+      vi.restoreAllMocks();
+      IndiaTodayNewsService.getInstance().clearCache();
+    });
 
-      expect(articles.length).toBeGreaterThan(0);
-      const firstArticle = articles[0];
+    it('parses real RSS XML headlines with genuine publication date and segmented paragraphs', async () => {
+      const sampleRss = `<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel>
+          <item>
+            <title>Parliament reviews national digital accessibility guidelines</title>
+            <link>https://www.indiatoday.in/india/story/test-story</link>
+            <category>India</category>
+            <pubDate>Tue, 01 Dec 2026 09:00:00 +0530</pubDate>
+            <description><![CDATA[<p>First sentence covers policy updates across public portals. Second sentence details timeline and compliance reviews across states. Third sentence highlights assistive computing access for citizens.</p>]]></description>
+          </item>
+        </channel></rss>`;
+
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+        ok: true,
+        text: async () => sampleRss,
+      } as Response);
+
+      const newsService = IndiaTodayNewsService.getInstance();
+      newsService.clearCache();
+      const result = await newsService.getLatestHeadlinesResult(true);
+
+      expect(result.status).toBe('live');
+      expect(result.articles.length).toBe(1);
+      const firstArticle = result.articles[0];
       expect(firstArticle.source).toBe('India Today');
-      expect(firstArticle.title).toBeTruthy();
+      expect(firstArticle.title).toContain('Parliament reviews');
       expect(firstArticle.paragraphs.length).toBeGreaterThan(0);
-      expect(firstArticle.publishedDate).toBeTruthy();
-    }, 15000);
+      expect(firstArticle.publishedDate).toContain('2026');
+    });
+
+    it('returns an explicit unavailable state with zero fabricated articles when offline', async () => {
+      vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network offline'));
+
+      const newsService = IndiaTodayNewsService.getInstance();
+      newsService.clearCache();
+      const result = await newsService.getLatestHeadlinesResult(true);
+
+      expect(result.status).toBe('unavailable');
+      expect(result.articles).toEqual([]);
+      expect(result.errorReason).toBeTruthy();
+    });
   });
 });

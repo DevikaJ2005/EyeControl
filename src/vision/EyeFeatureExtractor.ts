@@ -4,6 +4,7 @@
  */
 
 import { NormalizedLandmark, EyeLandmarks, EyeFeatureVector, HeadPose, CentralBaselineData, FaceBoundingBox, Point2D } from '../types/tracking';
+import { extractRegressionFeaturesV2 } from './FeatureSchema';
 
 export interface EyeDiagnosticData {
   faceBox: FaceBoundingBox;
@@ -266,43 +267,11 @@ export class EyeFeatureExtractor {
   }
 
   /**
-   * Converts EyeFeatureVector into numeric array for regression.
-   * If a central baseline is provided, features are normalized relative to the neutral fixation center!
+   * Converts EyeFeatureVector into numeric array for regression using canonical v2 schema.
+   * If a central baseline is provided, features are normalized relative to the neutral fixation center.
+   * Guaranteed to emit 9 finite numbers (zero NaN / Infinity).
    */
   public static toNumericArray(fv: EyeFeatureVector, baseline?: CentralBaselineData | null): number[] {
-    const bYaw = baseline ? baseline.neutralYaw : 0;
-    const bPitch = baseline ? baseline.neutralPitch : 0;
-    const bRoll = baseline ? baseline.neutralRoll : 0;
-    const bLeftX = baseline ? baseline.neutralLeftIris.x : 0.5;
-    const bLeftY = baseline ? baseline.neutralLeftIris.y : 0.5;
-    const bRightX = baseline ? baseline.neutralRightIris.x : 0.5;
-    const bRightY = baseline ? baseline.neutralRightIris.y : 0.5;
-
-    // Relative iris offsets from central baseline
-    const dLeftX = fv.leftIrisX - bLeftX;
-    const dLeftY = fv.leftIrisY - bLeftY;
-    const dRightX = fv.rightIrisX - bRightX;
-    const dRightY = fv.rightIrisY - bRightY;
-
-    // Average binocular iris displacement
-    const dAvgX = (dLeftX + dRightX) / 2;
-    const dAvgY = (dLeftY + dRightY) / 2;
-
-    // Relative head pose delta
-    const dYaw = fv.headYaw - bYaw;
-    const dPitch = fv.headPitch - bPitch;
-    const dRoll = fv.headRoll - bRoll;
-
-    return [
-      dAvgX,             // Primary horizontal eye gaze signal
-      dAvgY,             // Primary vertical eye gaze signal
-      dLeftX,            // Left eye delta
-      dLeftY,
-      dRightX,           // Right eye delta
-      dRightY,
-      dYaw,              // Compensatory head yaw
-      dPitch,            // Compensatory head pitch
-      dRoll,             // Compensatory head roll
-    ];
+    return extractRegressionFeaturesV2(fv, baseline);
   }
 }

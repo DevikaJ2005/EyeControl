@@ -1,11 +1,15 @@
 /**
  * DiagnosticPanel
- * Clinician / Developer technical diagnostics overlay.
- * Hidden behind a discrete button so standard AAC communication is uncluttered.
+ * Read-only Clinician / Tester technical diagnostics overlay.
+ * Displays: Camera status, Face detection, Eye tracking, Calibration status,
+ * Tracking confidence, Raw Gaze X/Y, Cursor position, FPS, and Selection state
+ * without altering production interaction behavior.
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CameraDiagnosticInfo, GazePrediction, CalibrationResult } from '../types/tracking';
+import { SelectionManager } from '../interaction/SelectionManager';
+import { DwellProgressUpdate } from '../interaction/DwellEngine';
 import { Activity, ChevronDown, ChevronUp } from 'lucide-react';
 
 interface DiagnosticPanelProps {
@@ -22,6 +26,37 @@ export const DiagnosticPanel: React.FC<DiagnosticPanelProps> = ({
   mode,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
+  const [dwellUpdate, setDwellUpdate] = useState<DwellProgressUpdate>({
+    targetId: null,
+    progress: 0,
+    state: 'idle',
+  });
+
+  // Passive read-only subscription when panel is open
+  useEffect(() => {
+    if (!isOpen) return;
+    const unsub = SelectionManager.getInstance()
+      .getDwellEngine()
+      .subscribe((update) => {
+        setDwellUpdate(update);
+      });
+    return () => unsub();
+  }, [isOpen]);
+
+  const selectionManager = SelectionManager.getInstance();
+  const snappedPoint = isOpen ? selectionManager.getSnappedGazePoint() : null;
+  const cursorX = snappedPoint ? snappedPoint.x : prediction?.filteredX ?? 0;
+  const cursorY = snappedPoint ? snappedPoint.y : prediction?.filteredY ?? 0;
+
+  const cameraActive = diagnosticInfo.systemStatus !== 'camera_unavailable';
+  const calibStatusLabel =
+    mode === 'eye'
+      ? calibrationResult?.passed
+        ? `PASSED (${calibrationResult.calibrationMethod}, ${calibrationResult.overallAccuracyPercentage}%)`
+        : 'NOT CALIBRATED'
+      : diagnosticInfo.systemStatus === 'validated_tracking'
+      ? 'HEAD NEUTRAL SET'
+      : 'NEUTRAL NEEDED';
 
   return (
     <div
@@ -35,6 +70,7 @@ export const DiagnosticPanel: React.FC<DiagnosticPanelProps> = ({
       }}
     >
       <button
+        id="btn-toggle-diagnostics"
         type="button"
         onClick={() => setIsOpen(!isOpen)}
         style={{
@@ -42,11 +78,13 @@ export const DiagnosticPanel: React.FC<DiagnosticPanelProps> = ({
           alignItems: 'center',
           gap: '6px',
           padding: '6px 12px',
-          backgroundColor: 'rgba(40, 56, 49, 0.85)',
+          backgroundColor: 'rgba(40, 56, 49, 0.9)',
           color: '#F7F6F0',
           borderRadius: 'var(--radius-sm)',
           fontSize: '11px',
           letterSpacing: '0.5px',
+          border: '1px solid rgba(255,255,255,0.2)',
+          cursor: 'pointer',
         }}
         aria-expanded={isOpen}
       >
@@ -57,60 +95,84 @@ export const DiagnosticPanel: React.FC<DiagnosticPanelProps> = ({
 
       {isOpen && (
         <div
+          id="diagnostic-panel-body"
           style={{
             marginTop: '8px',
             padding: '14px',
-            backgroundColor: 'rgba(30, 42, 37, 0.95)',
+            backgroundColor: 'rgba(20, 30, 26, 0.96)',
             color: '#E0E7E3',
             borderRadius: 'var(--radius-md)',
             boxShadow: 'var(--shadow-active)',
-            border: '1px solid rgba(255,255,255,0.1)',
-            width: '320px',
-            lineHeight: 1.6,
+            border: '1px solid rgba(255,255,255,0.16)',
+            width: '350px',
+            lineHeight: 1.55,
           }}
         >
           <div style={{ fontWeight: 'bold', color: '#97CAB5', borderBottom: '1px solid rgba(255,255,255,0.15)', paddingBottom: '4px', marginBottom: '8px' }}>
-            TRACKING TELEMETRY ({mode.toUpperCase()})
+            DIAGNOSTIC MODE ({mode.toUpperCase()})
           </div>
 
-          <div><strong>Camera:</strong> {diagnosticInfo.width}×{diagnosticInfo.height} @ {diagnosticInfo.actualFps} FPS {diagnosticInfo.actualFps > 0 && diagnosticInfo.actualFps < 18 ? '(SLOW - Pipeline Throttled)' : ''}</div>
-          <div><strong>Face Detected:</strong> {diagnosticInfo.faceDetected ? 'YES' : 'NO'}</div>
-          <div><strong>Eyes Detected:</strong> {diagnosticInfo.eyeRegionsClear ? 'YES' : 'NO'}</div>
-          <div><strong>Lighting:</strong> {diagnosticInfo.lightingQuality.toUpperCase()}</div>
-          <div><strong>System State:</strong> {diagnosticInfo.systemStatus || 'READY'}</div>
-          
-          {prediction && (
-            <>
-              <div style={{ marginTop: '6px', paddingTop: '6px', borderTop: '1px dashed rgba(255,255,255,0.1)' }}>
-                <strong>Cursor Screen:</strong> ({Math.round(prediction.filteredX)}, {Math.round(prediction.filteredY)}){' '}
-                {prediction.confidence.isOutOfBounds && (
-                  <span style={{ color: '#E89D93', fontWeight: 'bold' }}>[OUT OF BOUNDS]</span>
-                )}
-              </div>
-              <div>
-                <strong>Normalized:</strong> ({prediction.normalizedX.toFixed(2)}, {prediction.normalizedY.toFixed(2)})
-              </div>
-              <div>
-                <strong>Confidence:</strong> {(prediction.confidence.confidence * 100).toFixed(0)}% (
-                <span style={{ color: prediction.confidence.isReliable ? '#97CAB5' : '#E89D93', fontWeight: 'bold' }}>
-                  {prediction.confidence.isReliable ? 'RELIABLE' : 'UNRELIABLE / UNVALIDATED'}
-                </span>
-                )
-              </div>
-              {prediction.confidence.reason && (
-                <div style={{ color: '#E89D93' }}>
-                  <strong>Notice:</strong> {prediction.confidence.reason}
-                </div>
-              )}
-            </>
+          <div>
+            <strong>Camera Status:</strong> {cameraActive ? 'ACTIVE' : 'UNAVAILABLE'} ({diagnosticInfo.width}×{diagnosticInfo.height})
+          </div>
+          <div>
+            <strong>FPS:</strong> {diagnosticInfo.actualFps} FPS {diagnosticInfo.actualFps > 0 && diagnosticInfo.actualFps < 18 ? '(LOW)' : ''}
+          </div>
+          <div>
+            <strong>Face Detection:</strong> {diagnosticInfo.faceDetected ? 'DETECTED' : 'LOST'}
+          </div>
+          <div>
+            <strong>Eye Tracking Status:</strong> {diagnosticInfo.eyeRegionsClear ? 'CLEAR' : 'OBSCURED/BLINK'} ({diagnosticInfo.systemStatus || 'ready'})
+          </div>
+          <div>
+            <strong>Calibration Status:</strong> {calibStatusLabel}
+          </div>
+          <div>
+            <strong>Lighting:</strong> {diagnosticInfo.lightingQuality.toUpperCase()}
+          </div>
+
+          <div style={{ marginTop: '6px', paddingTop: '6px', borderTop: '1px dashed rgba(255,255,255,0.12)' }}>
+            <strong>Tracking Confidence:</strong>{' '}
+            {prediction ? `${(prediction.confidence.confidence * 100).toFixed(0)}% ` : 'N/A '}
+            {prediction && (
+              <span style={{ color: prediction.confidence.isReliable ? '#97CAB5' : '#E89D93', fontWeight: 'bold' }}>
+                [{prediction.confidence.isReliable ? 'RELIABLE' : 'UNRELIABLE'}]
+              </span>
+            )}
+          </div>
+          {prediction?.confidence.reason && (
+            <div style={{ color: '#E89D93' }}>
+              <strong>Gate Reason:</strong> {prediction.confidence.reason}
+            </div>
           )}
 
+          <div>
+            <strong>Gaze Raw (X, Y):</strong>{' '}
+            {prediction ? `(${Math.round(prediction.rawX)}, ${Math.round(prediction.rawY)}) px` : 'N/A'}
+          </div>
+          <div>
+            <strong>Cursor Pos (X, Y):</strong>{' '}
+            {prediction ? `(${Math.round(cursorX)}, ${Math.round(cursorY)}) px${snappedPoint ? ' [SNAPPED]' : ''}` : 'N/A'}
+          </div>
+          <div>
+            <strong>Normalized:</strong>{' '}
+            {prediction ? `(${prediction.normalizedX.toFixed(3)}, ${prediction.normalizedY.toFixed(3)})` : 'N/A'}
+          </div>
+
+          <div style={{ marginTop: '6px', paddingTop: '6px', borderTop: '1px dashed rgba(255,255,255,0.12)' }}>
+            <strong>Selection State:</strong> {dwellUpdate.state.toUpperCase()} ({Math.round(dwellUpdate.progress * 100)}%)
+          </div>
+          <div>
+            <strong>Hovered Target:</strong> {dwellUpdate.targetId || 'none'}
+          </div>
+          <div>
+            <strong>Selection Mode:</strong> {selectionManager.getSelectionMethod()} | Rest: {selectionManager.getRestMode() ? 'ON' : 'OFF'}
+          </div>
+
           {calibrationResult && (
-            <div style={{ marginTop: '6px', paddingTop: '6px', borderTop: '1px dashed rgba(255,255,255,0.1)' }}>
-              <div><strong>Model:</strong> {calibrationResult.modelType || 'Ridge'} (LOOCV: {calibrationResult.cvScore || 'N/A'})</div>
-              <div><strong>Validation Accuracy:</strong> {calibrationResult.overallAccuracyPercentage}% ({calibrationResult.passed ? 'PASSED' : 'FAILED'})</div>
-              <div><strong>Mean / Median / Max Error:</strong> {calibrationResult.meanValidationPixelError} / {calibrationResult.medianValidationPixelError || calibrationResult.meanValidationPixelError} / {calibrationResult.maxValidationPixelError} px</div>
-              <div><strong>Tracking Loss:</strong> {calibrationResult.trackingLossPercentage || 0}%</div>
+            <div style={{ marginTop: '6px', paddingTop: '6px', borderTop: '1px dashed rgba(255,255,255,0.12)' }}>
+              <div><strong>Model:</strong> {calibrationResult.modelType || 'Ridge'} (v{calibrationResult.featureVersion})</div>
+              <div><strong>Mean / Median / Max Error:</strong> {calibrationResult.meanValidationPixelError} / {calibrationResult.medianValidationPixelError} / {calibrationResult.maxValidationPixelError} px</div>
             </div>
           )}
         </div>

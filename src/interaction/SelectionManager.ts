@@ -26,10 +26,15 @@ export class SelectionManager {
   // Hysteresis & Magnetic Snapping
   private lastHoveredTargetId: string | null = null;
   private currentSnappedPoint: Point2D | null = null;
-  private enterTolerancePx: number = 20;
-  private exitTolerancePx: number = 44;
-  private magneticSnapRadiusPx: number = 320; // Expanded magnetic reach
+  private enterTolerancePx: number = 24;
+  private exitTolerancePx: number = 48;
+  private magneticSnapRadiusPx: number = 96; // Aligned with entry envelope + typical button half-size
   private magneticSnapStrength: number = 0.75;
+
+  // Recovery protection: prevents accidental click immediately after face-loss / uncalibrated state
+  private requiresRecoveryStabilization: boolean = false;
+  private recoveryStartTime: number | null = null;
+  private readonly recoveryCooldownMs: number = 450;
 
   public static getInstance(): SelectionManager {
     if (!SelectionManager.instance) {
@@ -114,6 +119,8 @@ export class SelectionManager {
     this.currentSnappedPoint = null;
     this.blinkStartTime = null;
     this.intentionalBlinkTriggered = false;
+    this.requiresRecoveryStabilization = false;
+    this.recoveryStartTime = null;
     this.dwellEngine.setOnSelect((targetId) => this.handleTargetSelected(targetId));
     this.dwellEngine.cancel();
   }
@@ -131,9 +138,47 @@ export class SelectionManager {
   }
 
   /**
-   * Process current focus point and evaluate selection (Voronoi Proximity + Dwell + Intentional Blink)
+   * Process current focus point and evaluate selection with strict safety gating:
+   * - Uncalibrated or low-confidence tracking never activates selections.
+   * - Face loss / extreme pose / out-of-bounds cancels ongoing dwell and enforces recovery cooldown.
    */
   public update(point: Point2D, confidence: GazeConfidenceResult, now: number = performance.now()): void {
+    const blockedStatus =
+      confidence.systemStatus === 'calibration_required' ||
+      confidence.systemStatus === 'validation_failed' ||
+      confidence.systemStatus === 'camera_unavailable' ||
+      confidence.systemStatus === 'eyes_not_detected';
+
+    // 0. Mandatory Safety Gate: cancel selection on tracking loss, uncalibrated state, or non-blink unreliability
+    if (
+      blockedStatus ||
+      confidence.isFaceLost ||
+      confidence.isOutOfBounds ||
+      confidence.isPoseExtreme ||
+      (!confidence.isReliable && !confidence.isBlinking)
+    ) {
+      this.requiresRecoveryStabilization = true;
+      this.recoveryStartTime = null;
+      this.cancel();
+      return;
+    }
+
+    // Recovery cooldown after face loss / tracking interruption prevents immediate accidental clicks
+    if (this.requiresRecoveryStabilization) {
+      if (confidence.isBlinking) {
+        return;
+      }
+      if (this.recoveryStartTime === null) {
+        this.recoveryStartTime = now;
+      }
+      if (now - this.recoveryStartTime < this.recoveryCooldownMs) {
+        this.currentSnappedPoint = null;
+        return;
+      }
+      this.requiresRecoveryStabilization = false;
+      this.recoveryStartTime = null;
+    }
+
     // Emergency corner abort: Looking at top corners (within 60px) cancels ongoing dwell
     const isCornerAbort =
       point.y <= 60 &&
@@ -160,8 +205,10 @@ export class SelectionManager {
       return;
     }
 
-    // 1. Robust Voronoi Nearest-Target Hit Testing (Prevents missing buttons when gaze is off by 50-150px)
-    const hoveredTargetId = this.findHoveredTargetWithProximity(point);
+    // 1. Proximity Hit Testing with enter/exit hysteresis (use prior hovered target during blinks)
+    const hoveredTargetId = confidence.isBlinking
+      ? this.lastHoveredTargetId
+      : this.findHoveredTargetWithProximity(point);
     this.lastHoveredTargetId = hoveredTargetId;
 
     if (hoveredTargetId) {
@@ -170,7 +217,7 @@ export class SelectionManager {
       this.currentSnappedPoint = null;
     }
 
-    // 2. Intentional Blink-To-Click Gesture (Close eyes for >= 420ms to select immediately)
+    // 2. Intentional Blink-To-Click Gesture (Close eyes for >= 420ms to select reliably hovered target)
     if (confidence.isBlinking) {
       if (this.blinkStartTime === null) {
         this.blinkStartTime = now;
@@ -254,9 +301,8 @@ export class SelectionManager {
   }
 
   /**
-   * Voronoi Proximity Hit Testing:
-   * Maps gaze to the nearest interactive button edge within a generous 320px reach.
-   * Eliminates the 'missed bounding box' problem of webcam eye tracking!
+   * Proximity Hit Testing with enter/exit hysteresis:
+   * Selects the nearest interactive button within enterTolerancePx (and retains it up to exitTolerancePx).
    */
   private findHoveredTargetWithProximity(point: Point2D): string | null {
     // If still comfortably near the active target, retain it (hysteresis)

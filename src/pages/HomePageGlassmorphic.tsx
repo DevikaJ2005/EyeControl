@@ -33,6 +33,7 @@ export interface HomePageGlassmorphicProps {
   onOpenSettings?: () => void;
   onToggleRest?: () => void;
   onToggleTheme?: () => void;
+  onTriggerSos?: () => void;
   diagnosticInfo?: CameraDiagnosticInfo;
   isCalibrated?: boolean;
 }
@@ -51,6 +52,7 @@ export const HomePageGlassmorphic: React.FC<HomePageGlassmorphicProps> = ({
   onOpenSettings,
   onToggleRest,
   onToggleTheme,
+  onTriggerSos,
   diagnosticInfo,
   isCalibrated = false,
 }) => {
@@ -201,10 +203,8 @@ export const HomePageGlassmorphic: React.FC<HomePageGlassmorphicProps> = ({
       onToggleRest?.();
     } else if (tile.page === 'youtube') {
       openAppWindow('https://www.youtube.com', 'YouTubeWindow');
-      window.open('https://www.youtube.com', '_blank');
     } else if (tile.page === 'news') {
       openAppWindow('https://www.indiatoday.in', 'IndiaTodayWindow');
-      window.open('https://www.indiatoday.in', '_blank');
     } else {
       onNavigate(tile.page as Parameters<typeof onNavigate>[0]);
     }
@@ -376,6 +376,26 @@ export const HomePageGlassmorphic: React.FC<HomePageGlassmorphicProps> = ({
               <Calendar size={16} color="#94A3B8" />
               <span>{currentTime}</span>
             </div>
+
+            {/* Emergency SOS Button (always accessible even when tracking unavailable) */}
+            {onTriggerSos && (
+              <DwellButton
+                id="home-glass-btn-sos"
+                onClick={onTriggerSos}
+                variant="emergency"
+                size="normal"
+                ariaLabel="Open Emergency SOS alert"
+                style={{
+                  minHeight: '36px',
+                  padding: '6px 14px',
+                  borderRadius: '9999px',
+                  fontSize: '0.85rem',
+                  fontWeight: 800,
+                }}
+              >
+                <span>SOS</span>
+              </DwellButton>
+            )}
 
             {/* Switch to 6-Block Theme Button */}
             {onToggleTheme && (
@@ -617,7 +637,7 @@ export const HomePageGlassmorphic: React.FC<HomePageGlassmorphicProps> = ({
                 margin: 0,
               }}
             >
-              ISRO's next mission set for 2026
+              Open the Indian News Hub for live publisher websites and RSS audio reading
             </p>
           </div>
 

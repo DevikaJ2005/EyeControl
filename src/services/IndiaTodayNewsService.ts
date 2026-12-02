@@ -1,14 +1,12 @@
 /**
  * IndiaTodayNewsService
- * Fetches real India Today RSS headlines using multiple CORS proxy strategies.
+ * Fetches real India Today RSS headlines directly from official RSS feeds.
  *
- * India Today's main website blocks iframe embedding (X-Frame-Options: SAMEORIGIN).
- * However, their RSS feed can be fetched server-side. We use free public CORS proxies
- * as a chain: if one fails, we try the next. If all fail, we use dated offline fallback.
- *
- * RSS feeds tried:
- *   - https://www.indiatoday.in/rss/home (home page)
- *   - https://www.indiatoday.in/rss/1206584 (top stories)
+ * Important integrity & privacy rules:
+ * - No third-party CORS proxies are used.
+ * - No fabricated offline articles or synthetic current dates are ever returned.
+ * - When direct RSS access is unavailable (e.g. offline or blocked by browser CORS
+ *   without a local backend/extension feed helper), returns an explicit 'unavailable' state.
  */
 
 export interface IndiaTodayArticle {
@@ -23,15 +21,16 @@ export interface IndiaTodayArticle {
   paragraphs: string[];
 }
 
+export interface NewsFeedResult {
+  status: 'live' | 'unavailable';
+  articles: IndiaTodayArticle[];
+  errorReason?: string;
+  fetchedAt?: string;
+}
+
 const RSS_URLS = [
   'https://www.indiatoday.in/rss/home',
   'https://www.indiatoday.in/rss/1206584',
-];
-
-// CORS proxy chain — tried in order until one works
-const CORS_PROXIES = [
-  (url: string) => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
-  (url: string) => `https://corsproxy.io/?${encodeURIComponent(url)}`,
 ];
 
 export class IndiaTodayNewsService {
@@ -49,77 +48,131 @@ export class IndiaTodayNewsService {
 
   private constructor() {}
 
-  public async getLatestHeadlines(): Promise<IndiaTodayArticle[]> {
+  public clearCache(): void {
+    this.cachedArticles = [];
+    this.lastFetchedTime = 0;
+  }
+
+  public async getLatestHeadlinesResult(forceRefresh: boolean = false): Promise<NewsFeedResult> {
     const now = Date.now();
-    if (this.cachedArticles.length > 0 && now - this.lastFetchedTime < this.CACHE_DURATION_MS) {
-      return this.cachedArticles;
+    if (!forceRefresh && this.cachedArticles.length > 0 && now - this.lastFetchedTime < this.CACHE_DURATION_MS) {
+      return {
+        status: 'live',
+        articles: this.cachedArticles,
+        fetchedAt: new Date(this.lastFetchedTime).toISOString(),
+      };
     }
 
-    // Try each RSS URL through each CORS proxy
+    let lastError = 'Live RSS feed could not be reached.';
+
     for (const rssUrl of RSS_URLS) {
-      for (const makeProxyUrl of CORS_PROXIES) {
-        try {
-          const proxyUrl = makeProxyUrl(rssUrl);
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 5000);
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
 
-          const response = await fetch(proxyUrl, { signal: controller.signal });
-          clearTimeout(timeoutId);
+        const response = await fetch(rssUrl, { signal: controller.signal });
+        clearTimeout(timeoutId);
 
-          if (response.ok) {
-            const text = await response.text();
-            const articles = this.parseRssXml(text);
-            if (articles.length > 0) {
-              this.cachedArticles = articles;
-              this.lastFetchedTime = now;
-              return articles;
-            }
+        if (response.ok) {
+          const text = await response.text();
+          const articles = this.parseRssXml(text);
+          if (articles.length > 0) {
+            this.cachedArticles = articles;
+            this.lastFetchedTime = now;
+            return {
+              status: 'live',
+              articles,
+              fetchedAt: new Date(now).toISOString(),
+            };
           }
-        } catch {
-          // Try next proxy
+          lastError = 'RSS feed returned no valid articles.';
+        } else {
+          lastError = `RSS endpoint returned HTTP ${response.status}.`;
         }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        lastError = `Direct RSS request unavailable (${msg}). Browser CORS or offline mode may block direct cross-origin RSS reads; open India Today directly in Chrome.`;
       }
     }
 
-    // All live attempts failed — return high-quality dated offline fallback
-    return this.getOfflineFallback();
+    return {
+      status: 'unavailable',
+      articles: [],
+      errorReason: lastError,
+    };
   }
 
-  private parseRssXml(xmlText: string): IndiaTodayArticle[] {
+  public async getLatestHeadlines(forceRefresh: boolean = false): Promise<IndiaTodayArticle[]> {
+    const res = await this.getLatestHeadlinesResult(forceRefresh);
+    return res.articles;
+  }
+
+  public parseRssXml(xmlText: string): IndiaTodayArticle[] {
     const articles: IndiaTodayArticle[] = [];
     try {
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(xmlText, 'text/xml');
-      const items = doc.querySelectorAll('item');
+      const parsedItems: Array<{
+        title: string;
+        description: string;
+        link: string;
+        pubDateRaw: string;
+        category: string;
+        imageUrl: string;
+      }> = [];
 
-      items.forEach((item, index) => {
-        if (index >= 10) return;
+      if (typeof DOMParser !== 'undefined') {
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(xmlText, 'text/xml');
+        const items = doc.querySelectorAll('item');
 
-        const title = item.querySelector('title')?.textContent?.trim() || '';
+        items.forEach((item, index) => {
+          if (index >= 10) return;
+          const title = item.querySelector('title')?.textContent?.trim() || '';
+          const description = item.querySelector('description')?.textContent || '';
+          const link = item.querySelector('link')?.textContent?.trim() || 'https://www.indiatoday.in';
+          const pubDateRaw = item.querySelector('pubDate')?.textContent?.trim() || '';
+          const category = item.querySelector('category')?.textContent?.trim() || 'Top Stories';
+
+          let imageUrl = '';
+          const mediaContent = item.querySelector('content[url]') || item.querySelector('[url]');
+          if (mediaContent) imageUrl = mediaContent.getAttribute('url') || '';
+          if (!imageUrl) {
+            const enclosure = item.querySelector('enclosure');
+            if (enclosure) imageUrl = enclosure.getAttribute('url') || '';
+          }
+          if (!imageUrl) {
+            const imgMatch = description.match(/<img[^>]+src=["']([^"']+)["']/i);
+            if (imgMatch) imageUrl = imgMatch[1];
+          }
+          parsedItems.push({ title, description, link, pubDateRaw, category, imageUrl });
+        });
+      } else {
+        // Fallback XML item parser for Node/Vitest environments lacking DOMParser
+        const itemMatches = xmlText.match(/<item\b[^>]*>[\s\S]*?<\/item>/gi) || [];
+        const extractTag = (block: string, tag: string): string => {
+          const m = block.match(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i'));
+          if (!m) return '';
+          return m[1].replace(/^<!\[CDATA\[([\s\S]*?)\]\]>$/i, '$1').trim();
+        };
+        for (const block of itemMatches.slice(0, 10)) {
+          const title = extractTag(block, 'title');
+          const description = extractTag(block, 'description');
+          const link = extractTag(block, 'link') || 'https://www.indiatoday.in';
+          const pubDateRaw = extractTag(block, 'pubDate');
+          const category = extractTag(block, 'category') || 'Top Stories';
+          const urlAttr = block.match(/<(?:media:content|enclosure)\b[^>]*\burl=["']([^"']+)["']/i);
+          const imgMatch = description.match(/<img[^>]+src=["']([^"']+)["']/i);
+          const imageUrl = (urlAttr && urlAttr[1]) || (imgMatch && imgMatch[1]) || '';
+          parsedItems.push({ title, description, link, pubDateRaw, category, imageUrl });
+        }
+      }
+
+      parsedItems.forEach(({ title, description, link, pubDateRaw, category, imageUrl }, index) => {
         if (!title || title.length < 5) return;
 
-        const description = item.querySelector('description')?.textContent || '';
-        const link = item.querySelector('link')?.textContent?.trim() || 'https://www.indiatoday.in';
-        const pubDateRaw = item.querySelector('pubDate')?.textContent || '';
-        const category = item.querySelector('category')?.textContent?.trim() || 'Top Stories';
-
-        // Try to extract image from media:content, enclosure, or description
-        let imageUrl = '';
-        const mediaContent = item.querySelector('content[url]') || item.querySelector('[url]');
-        if (mediaContent) imageUrl = mediaContent.getAttribute('url') || '';
-        if (!imageUrl) {
-          const enclosure = item.querySelector('enclosure');
-          if (enclosure) imageUrl = enclosure.getAttribute('url') || '';
-        }
-        if (!imageUrl) {
-          const imgMatch = description.match(/<img[^>]+src=["']([^"']+)["']/i);
-          if (imgMatch) imageUrl = imgMatch[1];
-        }
-
-        // Parse and format publish date
-        let publishedDate = 'Today';
-        let publishedTime = 'Recent';
-        try {
+        // Parse real publish date without fabricating dates if missing
+        let publishedDate = '';
+        let publishedTime = 'Publication date unavailable';
+        if (pubDateRaw) {
           const d = new Date(pubDateRaw);
           if (!isNaN(d.getTime())) {
             publishedDate = d.toLocaleDateString('en-IN', {
@@ -128,12 +181,12 @@ export class IndiaTodayNewsService {
               year: 'numeric',
             });
             const diffMs = Date.now() - d.getTime();
-            const diffMin = Math.floor(diffMs / 60000);
+            const diffMin = Math.max(0, Math.floor(diffMs / 60000));
             if (diffMin < 60) publishedTime = `${diffMin} min ago`;
             else if (diffMin < 1440) publishedTime = `${Math.floor(diffMin / 60)} hr ago`;
             else publishedTime = `${Math.floor(diffMin / 1440)}d ago`;
           }
-        } catch {}
+        }
 
         // Strip HTML from description — get clean readable text
         const cleanDesc = description
@@ -146,8 +199,7 @@ export class IndiaTodayNewsService {
           .replace(/&#39;/g, "'")
           .trim();
 
-        // Split into natural paragraphs for TTS
-        const sentences = cleanDesc.match(/[^.!?]+[.!?]+/g) || [cleanDesc];
+        const sentences = cleanDesc.match(/[^.!?]+[.!?]+/g) || (cleanDesc ? [cleanDesc] : []);
         const paragraphs: string[] = [];
         let currentPara = '';
         for (const s of sentences) {
@@ -168,82 +220,12 @@ export class IndiaTodayNewsService {
           publishedDate,
           url: link,
           imageUrl,
-          paragraphs: paragraphs.length > 0 ? paragraphs : [cleanDesc],
+          paragraphs: paragraphs.length > 0 ? paragraphs : (cleanDesc ? [cleanDesc] : [title]),
         });
       });
     } catch {
       // XML parse error
     }
     return articles;
-  }
-
-  private getOfflineFallback(): IndiaTodayArticle[] {
-    const today = new Date();
-    const dateStr = today.toLocaleDateString('en-IN', {
-      day: 'numeric', month: 'short', year: 'numeric',
-    });
-
-    return [
-      {
-        id: 'offline-1',
-        title: "India's economy on strong growth trajectory, says Finance Ministry",
-        source: 'India Today',
-        category: 'Economy',
-        publishedTime: 'Earlier today',
-        publishedDate: dateStr,
-        url: 'https://www.indiatoday.in/business',
-        imageUrl: '',
-        paragraphs: [
-          "The Finance Ministry released quarterly economic indicators showing sustained momentum across manufacturing, services, and digital infrastructure sectors.",
-          "Tax revenues, export figures, and domestic consumption data all exceeded analyst projections for the reporting period.",
-          "Officials emphasized that structural reforms undertaken over the past decade continue to yield measurable benefits in employment and income levels.",
-        ],
-      },
-      {
-        id: 'offline-2',
-        title: 'ISRO prepares for next-generation satellite launch campaign',
-        source: 'India Today',
-        category: 'Science',
-        publishedTime: 'Earlier today',
-        publishedDate: dateStr,
-        url: 'https://www.indiatoday.in/science',
-        imageUrl: '',
-        paragraphs: [
-          "The Indian Space Research Organisation announced readiness for its upcoming heavy-lift mission, with final integration checks completed at the launch complex.",
-          "The mission will deploy communication and earth-observation satellites serving both civilian and strategic applications.",
-          "ISRO's expanded launch calendar reflects growing commercial demand for Indian launch services from international clients.",
-        ],
-      },
-      {
-        id: 'offline-3',
-        title: 'Health Ministry launches nationwide awareness campaign on preventive care',
-        source: 'India Today',
-        category: 'Health',
-        publishedTime: 'Earlier today',
-        publishedDate: dateStr,
-        url: 'https://www.indiatoday.in/health',
-        imageUrl: '',
-        paragraphs: [
-          "The Union Health Ministry launched a comprehensive public health initiative focusing on early detection, lifestyle awareness, and mental wellbeing.",
-          "The campaign targets both urban and rural populations with multilingual outreach through digital and traditional media channels.",
-          "Health officials highlighted the importance of annual check-ups and accessible primary care facilities in reducing disease burden.",
-        ],
-      },
-      {
-        id: 'offline-4',
-        title: 'Digital India initiative reaches 800 million connected users milestone',
-        source: 'India Today',
-        category: 'Technology',
-        publishedTime: 'Earlier today',
-        publishedDate: dateStr,
-        url: 'https://www.indiatoday.in/technology',
-        imageUrl: '',
-        paragraphs: [
-          "India's Digital India programme has crossed the milestone of 800 million internet-connected users, with rural connectivity growing fastest.",
-          "Affordable smartphones and low-cost data plans have transformed access to government services, education, and healthcare information.",
-          "Technology sector leaders credit sustained public investment and spectrum policy reform for enabling this scale of digital inclusion.",
-        ],
-      },
-    ];
   }
 }

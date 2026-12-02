@@ -43,6 +43,7 @@ export class ExtensionBridge {
   }
 
   public detectExtension(): void {
+    if (typeof localStorage === 'undefined') return;
     const savedId = localStorage.getItem('eyecontrol_extension_id');
     if (savedId) {
       this.extensionId = savedId;
@@ -52,7 +53,9 @@ export class ExtensionBridge {
 
   public setExtensionId(id: string): void {
     this.extensionId = id;
-    localStorage.setItem('eyecontrol_extension_id', id);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('eyecontrol_extension_id', id);
+    }
     this.pingExtension(id);
   }
 
@@ -65,6 +68,7 @@ export class ExtensionBridge {
   }
 
   public pingExtension(id: string): void {
+    if (typeof window === 'undefined') return;
     const chromeApi = (window as any).chrome;
     if (chromeApi && chromeApi.runtime && chromeApi.runtime.sendMessage) {
       try {
@@ -125,6 +129,41 @@ export class ExtensionBridge {
             {
               type: 'EYECONTROL_GAZE_UPDATE',
               payload,
+            },
+            () => {}
+          );
+        } catch {
+          // Extension may have reloaded
+        }
+      }
+    }
+  }
+
+  /**
+   * Synchronize dwell duration and interaction settings with the Chrome Extension
+   */
+  public syncSettings(settings: { dwellTimeMs?: number; soundFeedback?: boolean }): void {
+    if (typeof window !== 'undefined') {
+      window.postMessage({ type: 'EYECONTROL_SETTINGS_SYNC', payload: settings }, window.location.origin);
+    }
+
+    if (this.broadcastChannel) {
+      try {
+        this.broadcastChannel.postMessage({ type: 'EYECONTROL_SETTINGS_SYNC', payload: settings });
+      } catch {
+        // Ignore closed channel
+      }
+    }
+
+    if (this.extensionId) {
+      const chromeApi = (window as any).chrome;
+      if (chromeApi && chromeApi.runtime && chromeApi.runtime.sendMessage) {
+        try {
+          chromeApi.runtime.sendMessage(
+            this.extensionId,
+            {
+              type: 'EYECONTROL_SETTINGS_SYNC',
+              payload: settings,
             },
             () => {}
           );

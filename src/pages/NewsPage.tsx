@@ -136,6 +136,8 @@ export const NewsPage: React.FC<NewsPageProps> = ({ onNavigateHome }) => {
 
   // Audio Reader state
   const [articles, setArticles] = useState<IndiaTodayArticle[]>([]);
+  const [feedStatus, setFeedStatus] = useState<'loading' | 'live' | 'unavailable'>('loading');
+  const [feedErrorReason, setFeedErrorReason] = useState<string>('');
   const [selectedArticleIndex, setSelectedArticleIndex] = useState(0);
   const [isReading, setIsReading] = useState(false);
   const [isAutoScrollPaused, setIsAutoScrollPaused] = useState(false);
@@ -154,11 +156,20 @@ export const NewsPage: React.FC<NewsPageProps> = ({ onNavigateHome }) => {
     setLastOpenedWebsite(name);
   };
 
+  const loadFeed = (forceRefresh: boolean = false) => {
+    setFeedStatus('loading');
+    IndiaTodayNewsService.getInstance()
+      .getLatestHeadlinesResult(forceRefresh)
+      .then((res) => {
+        setArticles(res.articles);
+        setFeedStatus(res.status);
+        setFeedErrorReason(res.errorReason || '');
+      });
+  };
+
   // Fetch articles on mount
   useEffect(() => {
-    IndiaTodayNewsService.getInstance().getLatestHeadlines().then((res) => {
-      setArticles(res);
-    });
+    loadFeed(false);
   }, []);
 
   const currentArticle = articles[selectedArticleIndex] || null;
@@ -539,8 +550,24 @@ export const NewsPage: React.FC<NewsPageProps> = ({ onNavigateHome }) => {
             </div>
           </aside>
 
-          {/* Right: Article Reading Pane */}
-          {currentArticle && (
+          {/* Right: Article Reading Pane or Honest Offline/Unavailable State */}
+          {feedStatus === 'loading' ? (
+            <main
+              style={{
+                backgroundColor: '#FFFFFF',
+                borderRadius: 'var(--radius-lg)',
+                border: '1px solid var(--border)',
+                padding: '32px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: 'var(--text-secondary)',
+                fontWeight: 600,
+              }}
+            >
+              Loading live India Today RSS headlines...
+            </main>
+          ) : currentArticle ? (
             <main
               style={{
                 backgroundColor: '#FFFFFF',
@@ -612,6 +639,50 @@ export const NewsPage: React.FC<NewsPageProps> = ({ onNavigateHome }) => {
                 >
                   <Square size={16} />
                   <span>Stop</span>
+                </DwellButton>
+              </div>
+            </main>
+          ) : (
+            <main
+              data-testid="news-feed-unavailable"
+              style={{
+                backgroundColor: '#FFFFFF',
+                borderRadius: 'var(--radius-lg)',
+                border: '1px solid var(--border)',
+                padding: '32px',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'flex-start',
+                justifyContent: 'center',
+                gap: '16px',
+              }}
+            >
+              <h2 style={{ margin: 0, fontSize: '1.35rem', fontWeight: 800, color: 'var(--text-primary)' }}>
+                Live RSS Feed Currently Unavailable
+              </h2>
+              <p style={{ margin: 0, fontSize: '1rem', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+                {feedErrorReason || 'Unable to reach the live India Today RSS feed right now (offline or blocked by browser CORS). No placeholder articles are shown.'}
+              </p>
+              <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                <DwellButton
+                  id="news-btn-retry-rss"
+                  onClick={() => loadFeed(true)}
+                  variant="surface"
+                  size="normal"
+                  ariaLabel="Retry loading live RSS headlines"
+                >
+                  <RotateCcw size={16} />
+                  <span>Retry Live Feed</span>
+                </DwellButton>
+                <DwellButton
+                  id="news-btn-open-live-fallback"
+                  onClick={() => handleOpenWebsite('https://www.indiatoday.in', 'India Today')}
+                  variant="primary"
+                  size="normal"
+                  ariaLabel="Open India Today website in Chrome"
+                >
+                  <ExternalLink size={16} />
+                  <span>Open India Today Website</span>
                 </DwellButton>
               </div>
             </main>

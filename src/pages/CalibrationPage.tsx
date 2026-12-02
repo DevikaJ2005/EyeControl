@@ -67,6 +67,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
 }) => {
   const [calibState, setCalibState] = useState<CalibrationState>(calibrationManager.getState());
   const [isCalibratingEye, setIsCalibratingEye] = useState(false);
+  const [calibMethod, setCalibMethod] = useState<'9-point' | '17-point'>('9-point');
 
   // Head calibration state
   const [headStep, setHeadStep] = useState<'idle' | 'recording_neutral' | 'completed'>(
@@ -134,7 +135,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
   // Start eye calibration sequence
   const startEyeCalibration = () => {
     setIsCalibratingEye(true);
-    calibrationManager.start(window.innerWidth, window.innerHeight, '9-point');
+    calibrationManager.start(window.innerWidth, window.innerHeight, calibMethod);
   };
 
   // Start head neutral calibration
@@ -493,7 +494,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 </div>
                 <div>
                   <h2 style={{ fontSize: 'var(--font-size-lg)', color: 'var(--text-primary)' }}>
-                    Sequential 9-Point Calibration + 5 Validation Targets
+                    Sequential {calibMethod === '17-point' ? '17-Point' : '9-Point'} Calibration + {calibMethod === '17-point' ? '4' : '5'} Validation Targets
                   </h2>
                   <p style={{ fontSize: 'var(--font-size-base)', color: 'var(--text-secondary)' }}>
                     Cross-validated Ridge regression with central baseline compensation.
@@ -638,6 +639,28 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
               </div>
             )}
 
+            {/* Pattern Selector: 9-Point Standard vs 17-Point High-Precision */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+              <DwellButton
+                id="btn-select-9point"
+                onClick={() => setCalibMethod('9-point')}
+                variant={calibMethod === '9-point' ? 'primary' : 'surface'}
+                size="normal"
+                ariaLabel="Select 9-Point standard calibration"
+              >
+                <span>9-Point Standard (5 Val)</span>
+              </DwellButton>
+              <DwellButton
+                id="btn-select-17point"
+                onClick={() => setCalibMethod('17-point')}
+                variant={calibMethod === '17-point' ? 'primary' : 'surface'}
+                size="normal"
+                ariaLabel="Select 17-Point high-precision calibration"
+              >
+                <span>17-Point Extended (4 Val)</span>
+              </DwellButton>
+            </div>
+
             {/* Action Buttons */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
               <DwellButton
@@ -648,7 +671,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 ariaLabel="Start Calibration"
               >
                 <RefreshCw size={22} />
-                <span>{calibState.result ? 'Recalibrate (9 Points)' : 'Start Calibration'}</span>
+                <span>{calibState.result ? `Recalibrate (${calibMethod === '17-point' ? '17' : '9'} Points)` : `Start ${calibMethod === '17-point' ? '17-Point' : '9-Point'} Calibration`}</span>
               </DwellButton>
 
               {calibState.result?.passed && (

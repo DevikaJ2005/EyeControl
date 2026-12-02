@@ -20,6 +20,7 @@ import {
   Play,
   Home,
   AlertTriangle,
+  AlertOctagon,
   XCircle,
 } from 'lucide-react';
 
@@ -233,8 +234,22 @@ export const CameraStatus: React.FC<CameraStatusProps> = ({
         </div>
       </div>
 
-      {/* RIGHT: Rest + Settings */}
+      {/* RIGHT: SOS + Rest + Settings */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        {onTriggerSos && (
+          <DwellButton
+            id="btn-header-sos"
+            onClick={onTriggerSos}
+            variant="emergency"
+            size="normal"
+            ariaLabel="Open Emergency SOS alert"
+            style={{ minHeight: '40px', padding: '6px 12px', fontSize: '0.88rem', fontWeight: 800 }}
+          >
+            <AlertOctagon size={16} />
+            <span>SOS</span>
+          </DwellButton>
+        )}
+
         <DwellButton
           id="btn-toggle-rest"
           onClick={onToggleRest}

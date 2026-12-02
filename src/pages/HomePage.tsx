@@ -23,6 +23,8 @@ interface HomePageProps {
   onNavigate: (page: 'home' | 'speak' | 'youtube' | 'news' | 'explore' | 'help' | 'settings' | 'calibration') => void;
   onOpenSettings?: () => void;
   onToggleRest?: () => void;
+  onTriggerSos?: () => void;
+  dwellDurationMs?: number;
   diagnosticInfo?: CameraDiagnosticInfo;
   isCalibrated?: boolean;
 }
@@ -41,6 +43,8 @@ export const HomePage: React.FC<HomePageProps> = ({
   onNavigate,
   onOpenSettings,
   onToggleRest,
+  onTriggerSos,
+  dwellDurationMs = 1000,
   diagnosticInfo,
   isCalibrated = false,
 }) => {
@@ -96,6 +100,7 @@ export const HomePage: React.FC<HomePageProps> = ({
         onOpenSettings={onOpenSettings}
         onToggleRest={onToggleRest}
         onToggleTheme={toggleTheme}
+        onTriggerSos={onTriggerSos}
         diagnosticInfo={diagnosticInfo}
         isCalibrated={isCalibrated}
       />
@@ -103,15 +108,13 @@ export const HomePage: React.FC<HomePageProps> = ({
   }
 
   const handleOpenYouTube = () => {
-    // Open the actual youtube.com website in Google Chrome with the extension active to control YouTube
+    // Open the actual youtube.com website in a single dedicated window
     openAppWindow('https://www.youtube.com', 'YouTubeWindow');
-    window.open('https://www.youtube.com', '_blank');
   };
 
   const handleOpenIndiaToday = () => {
-    // Open the actual indiatoday.in website in Google Chrome with the extension active to control India Today
+    // Open the actual indiatoday.in website in a single dedicated window
     openAppWindow('https://www.indiatoday.in', 'IndiaTodayWindow');
-    window.open('https://www.indiatoday.in', '_blank');
   };
 
   const isCameraActive = diagnosticInfo ? (diagnosticInfo.faceDetected || diagnosticInfo.actualFps > 0) : true;
@@ -281,12 +284,30 @@ export const HomePage: React.FC<HomePageProps> = ({
               marginLeft: '12px',
             }}
           >
-            Look at a block and hold 0.8 s, or blink
+            Look at a block and hold {(dwellDurationMs / 1000).toFixed(1)} s, or blink
           </div>
         </div>
 
-        {/* Right: Camera Status + Rest Button */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '20px' }}>
+        {/* Right: Camera Status + SOS + Theme + Rest Button */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+          {onTriggerSos && (
+            <DwellButton
+              id="home-btn-sos"
+              onClick={onTriggerSos}
+              variant="emergency"
+              size="normal"
+              ariaLabel="Open Emergency SOS alert"
+              style={{
+                borderRadius: '9999px',
+                padding: '6px 16px',
+                minHeight: '38px',
+                fontSize: '0.88rem',
+                fontWeight: 800,
+              }}
+            >
+              <span>SOS</span>
+            </DwellButton>
+          )}
           {/* Camera On Status Indicator */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <span

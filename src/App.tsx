@@ -194,7 +194,7 @@ export const App: React.FC = () => {
               setAdaptiveState(adState);
 
               const faceOk = !pred.confidence.isFaceLost;
-              TrackingAcousticFeedback.getInstance().update(faceOk, settings.soundFeedback ?? true, timestamp);
+              TrackingAcousticFeedback.getInstance().update(faceOk, settingsRef.current.soundFeedback ?? true, timestamp);
 
               cameraManager.updateVisionDiagnostics(
                 faceOk,
@@ -205,18 +205,14 @@ export const App: React.FC = () => {
                 pred.confidence.reason
               );
 
-              // Update selection engine whenever face is present and gaze is within screen bounds
-              if (!pred.confidence.isFaceLost && !pred.confidence.isOutOfBounds && !pred.confidence.isPoseExtreme) {
-                selectionManager.update(
-                  { x: pred.filteredX, y: pred.filteredY },
-                  pred.confidence
-                );
-              } else if (pred.confidence.isFaceLost) {
-                selectionManager.cancel();
-              }
+              // Mandatory safety gate: pass prediction to SelectionManager (which enforces
+              // calibration/confidence/recovery checks) and stream to extension ONLY when reliable.
+              selectionManager.update(
+                { x: pred.filteredX, y: pred.filteredY },
+                pred.confidence
+              );
 
-              // Always stream gaze coordinates to Chrome Extension when face is detected and not blinking
-              if (!pred.confidence.isFaceLost && !pred.confidence.isBlinking) {
+              if (pred.confidence.isReliable && !pred.confidence.isBlinking) {
                 ExtensionBridge.getInstance().sendGazePoint(
                   pred.filteredX,
                   pred.filteredY,
@@ -238,22 +234,28 @@ export const App: React.FC = () => {
             setCurrentPrediction(pred);
             const isCalibrated = !!headTracker.getNeutralPose();
             const faceOk = !pred.confidence.isFaceLost;
-            TrackingAcousticFeedback.getInstance().update(faceOk, settings.soundFeedback ?? true, timestamp);
+            TrackingAcousticFeedback.getInstance().update(faceOk, settingsRef.current.soundFeedback ?? true, timestamp);
 
             cameraManager.updateVisionDiagnostics(
               faceOk,
               true,
               lighting,
               undefined,
-              isCalibrated ? 'validated_tracking' : 'calibration_required',
+              pred.confidence.systemStatus ?? (isCalibrated ? 'validated_tracking' : 'calibration_required'),
               pred.confidence.reason
             );
-            // Update selection engine with head pointer point
+            // Update selection engine with head pointer point (safety-gated inside SelectionManager)
             selectionManager.update(
               { x: pred.filteredX, y: pred.filteredY },
               pred.confidence
             );
-            ExtensionBridge.getInstance().sendGazePoint(pred.filteredX, pred.filteredY, pred.confidence);
+            if (pred.confidence.isReliable) {
+              ExtensionBridge.getInstance().sendGazePoint(
+                pred.filteredX,
+                pred.filteredY,
+                pred.confidence.confidence
+              );
+            }
           }
         }
       },
@@ -271,6 +273,10 @@ export const App: React.FC = () => {
       setSettings(loadedSettings);
       selectionManager.getDwellEngine().setDwellDuration(loadedSettings.dwellDurationMs);
       selectionManager.setSoundFeedback(loadedSettings.soundFeedback);
+      ExtensionBridge.getInstance().syncSettings({
+        dwellTimeMs: loadedSettings.dwellDurationMs,
+        soundFeedback: loadedSettings.soundFeedback,
+      });
       headTracker.setSensitivity(loadedSettings.headSensitivity);
       eyeTracker.setInvertX(!!loadedSettings.invertGazeX);
       eyeTracker.setInvertY(!!loadedSettings.invertGazeY);
@@ -322,7 +328,17 @@ export const App: React.FC = () => {
       window.addEventListener('keydown', tryStartCamera, { once: true });
     });
 
+    // Global keyboard emergency SOS shortcut (F9 or Alt+E) works even if tracking is unavailable
+    const handleGlobalEmergencyKey = (e: KeyboardEvent) => {
+      if (e.key === 'F9' || (e.altKey && (e.key === 'e' || e.key === 'E'))) {
+        e.preventDefault();
+        setIsSosOpen(true);
+      }
+    };
+    window.addEventListener('keydown', handleGlobalEmergencyKey);
+
     return () => {
+      window.removeEventListener('keydown', handleGlobalEmergencyKey);
       cameraManager.stopCamera();
     };
   }, []);
@@ -350,8 +366,13 @@ export const App: React.FC = () => {
     setSettings((prev) => {
       const next = { ...prev, ...updates };
       AccessibilityManager.getInstance().updateSettings(updates);
-      if (updates.dwellDurationMs) {
+      if (updates.dwellDurationMs !== undefined) {
         SelectionManager.getInstance().getDwellEngine().setDwellDuration(updates.dwellDurationMs);
+        ExtensionBridge.getInstance().syncSettings({ dwellTimeMs: updates.dwellDurationMs });
+      }
+      if (updates.soundFeedback !== undefined) {
+        SelectionManager.getInstance().setSoundFeedback(updates.soundFeedback);
+        ExtensionBridge.getInstance().syncSettings({ soundFeedback: updates.soundFeedback });
       }
       if (updates.headSensitivity && headTrackerRef.current) {
         headTrackerRef.current.setSensitivity(updates.headSensitivity);
@@ -478,6 +499,8 @@ export const App: React.FC = () => {
             }}
             onOpenSettings={() => setIsSettingsOpen(true)}
             onToggleRest={handleToggleRest}
+            onTriggerSos={() => setIsSosOpen(true)}
+            dwellDurationMs={settings.dwellDurationMs}
             diagnosticInfo={diagnosticInfo}
             isCalibrated={!!calibrationResult?.passed}
           />
@@ -496,7 +519,7 @@ export const App: React.FC = () => {
         )}
 
         {currentPage === 'explore' && (
-          <NewsPage onNavigateHome={() => setCurrentPage('home')} />
+          <ExplorePage onNavigateHome={() => setCurrentPage('home')} />
         )}
 
         {currentPage === 'help' && (
@@ -527,10 +550,11 @@ export const App: React.FC = () => {
         isPaused={isPaused}
       />
 
-      {/* Rest Mode Fullscreen Overlay with Hands-Free Wake Up Dwell Button */}
+      {/* Rest Mode Fullscreen Overlay with Hands-Free Wake Up Dwell Button & SOS */}
       <RestModeOverlay
         isOpen={isResting}
         onResume={handleToggleRest}
+        onTriggerSos={() => setIsSosOpen(true)}
       />
 
       {/* Calibrated Gaze / Head Tracking Pointer Cursor */}

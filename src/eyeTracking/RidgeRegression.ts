@@ -111,6 +111,24 @@ export class RidgeRegression {
     if (numSamples < 3) {
       throw new Error(`Insufficient samples for regression: ${numSamples}`);
     }
+    const baseFeatureCount = rawX[0]?.length ?? 0;
+    if (baseFeatureCount === 0) {
+      throw new Error('Cannot fit RidgeRegression on empty feature vectors');
+    }
+    if (y.length !== numSamples) {
+      throw new Error(`Target length mismatch: expected ${numSamples}, received ${y.length}`);
+    }
+    for (let i = 0; i < numSamples; i++) {
+      if (rawX[i].length !== baseFeatureCount) {
+        throw new Error(`Inconsistent feature length at row ${i}: expected ${baseFeatureCount}, received ${rawX[i].length}`);
+      }
+      if (rawX[i].some((v) => typeof v !== 'number' || !Number.isFinite(v))) {
+        throw new Error(`Non-finite feature value in training row ${i}`);
+      }
+      if (typeof y[i] !== 'number' || !Number.isFinite(y[i])) {
+        throw new Error(`Non-finite target value at index ${i}`);
+      }
+    }
 
     // Step 1: Expand features
     const expandedX = rawX.map(sample => this.expandFeatures(sample));
@@ -196,13 +214,24 @@ export class RidgeRegression {
     if (!this.normalizer || this.weights.length === 0) {
       throw new Error('Model has not been fitted yet');
     }
+    if (!Array.isArray(sample) || sample.some((v) => typeof v !== 'number' || !Number.isFinite(v))) {
+      throw new Error('Non-finite or invalid feature sample passed to RidgeRegression.predict');
+    }
 
     const expanded = this.expandFeatures(sample);
+    if (expanded.length !== this.weights.length || expanded.length !== this.normalizer.mean.length || expanded.length !== this.normalizer.std.length) {
+      throw new Error(
+        `Feature dimension mismatch in RidgeRegression.predict: expanded=${expanded.length}, weights=${this.weights.length}, normalizer=${this.normalizer.mean.length}`
+      );
+    }
     const standardized = RidgeRegression.standardize(expanded, this.normalizer);
 
     let sum = this.intercept;
     for (let i = 0; i < this.weights.length; i++) {
       sum += this.weights[i] * standardized[i];
+    }
+    if (!Number.isFinite(sum)) {
+      throw new Error('RidgeRegression.predict produced a non-finite prediction');
     }
     return sum;
   }
@@ -311,6 +340,20 @@ export class RidgeRegression {
   }
 
   public loadModel(weights: number[], intercept: number, normalizer: NormalizerParams, degree: number = 1): void {
+    if (!Array.isArray(weights) || weights.length === 0) {
+      throw new Error('Cannot load RidgeRegression model with empty weights');
+    }
+    if (weights.length !== normalizer.mean.length || weights.length !== normalizer.std.length) {
+      throw new Error(
+        `Model dimension mismatch on loadModel: weights=${weights.length}, mean=${normalizer.mean.length}, std=${normalizer.std.length}`
+      );
+    }
+    if (!Number.isFinite(intercept) || weights.some((w) => !Number.isFinite(w))) {
+      throw new Error('Cannot load RidgeRegression model with non-finite weights or intercept');
+    }
+    if (normalizer.mean.some((m) => !Number.isFinite(m)) || normalizer.std.some((s) => !Number.isFinite(s) || s <= 0)) {
+      throw new Error('Cannot load RidgeRegression model with invalid normalizer parameters');
+    }
     this.weights = [...weights];
     this.intercept = intercept;
     this.normalizer = {

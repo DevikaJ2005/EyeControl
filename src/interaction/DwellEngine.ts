@@ -23,10 +23,10 @@ export interface AdaptiveDwellConfig extends DwellConfig {
 
 export class DwellEngine {
   private config: AdaptiveDwellConfig = {
-    dwellTimeMs: 900, // 0.9 seconds — fast enough for intentional looks, grace period protects accidentals
+    dwellTimeMs: 1000, // Synchronized 1.0s default across web app, settings, and Chrome extension
     rearmDelayMs: 600,
-    activationRadiusPx: 56,  // slightly larger hit area
-    gracePeriodMs: 450,       // slightly longer grace: 450ms absorbs more natural micro-saccades
+    activationRadiusPx: 56,
+    gracePeriodMs: 450,       // 450ms grace absorbs natural micro-saccades
     decayRatePerSec: 1.2,     // slower decay: progress recovers more easily if gaze returns
   };
 

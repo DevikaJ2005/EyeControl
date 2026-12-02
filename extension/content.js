@@ -19,7 +19,7 @@
   // 1. CONFIGURATION & STATE
   // =========================================================================
   const config = {
-    dwellTimeMs: 900,
+    dwellTimeMs: 1000,
     gracePeriodMs: 450,
     decayRatePerSec: 1.2,
     navigationMode: 'gaze-zone', // 'gaze-zone' | 'grid' | 'manual'

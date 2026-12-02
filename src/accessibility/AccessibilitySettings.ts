@@ -9,7 +9,7 @@ import { CalibrationStorage } from '../storage/CalibrationStorage';
 
 export const DEFAULT_SETTINGS: UserAccessibilitySettings = {
   inputMode: 'eye',
-  dwellDurationMs: 1500,
+  dwellDurationMs: 1000,
   headSensitivity: 1.0,
   textSize: 'normal',
   speechVoiceURI: '',

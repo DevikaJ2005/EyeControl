@@ -28,6 +28,15 @@
       } catch (err) {
         // Background worker asleep or extension reloaded
       }
+    } else if (event.data && event.data.type === 'EYECONTROL_SETTINGS_SYNC') {
+      try {
+        chrome.runtime.sendMessage({
+          type: 'EYECONTROL_SETTINGS_SYNC',
+          payload: event.data.payload,
+        });
+      } catch (err) {
+        // Background worker asleep or extension reloaded
+      }
     }
   });
 

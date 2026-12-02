@@ -11,7 +11,7 @@ let frameCount = 0;
 let lastFpsUpdateTime = performance.now();
 
 let settings = {
-  dwellTimeMs: 900,
+  dwellTimeMs: 1000,
   gracePeriodMs: 450,
   navigationMode: 'gaze-zone', // 'gaze-zone' | 'grid' | 'manual'
   gridRows: 3,
@@ -85,10 +85,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === 'UPDATE_SETTINGS') {
-    settings = { ...settings, ...message.payload };
-    chrome.storage.local.set({ eyecontrol_settings: settings });
-    broadcastSettings();
+  if (message.type === 'UPDATE_SETTINGS' || message.type === 'EYECONTROL_SETTINGS_SYNC') {
+    if (message.payload) {
+      settings = { ...settings, ...message.payload };
+      chrome.storage.local.set({ eyecontrol_settings: settings });
+      broadcastSettings();
+    }
     sendResponse({ success: true, settings });
     return true;
   }

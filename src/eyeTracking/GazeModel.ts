@@ -8,16 +8,15 @@
 import { CalibrationSample, EyeFeatureVector, Point2D, CalibrationResult, ValidationMetric, CentralBaselineData } from '../types/tracking';
 import { RidgeRegression } from './RidgeRegression';
 import { EyeFeatureExtractor } from '../vision/EyeFeatureExtractor';
+import { GAZE_FEATURE_VERSION, GAZE_REGRESSION_FEATURE_COUNT, assertValidRegressionFeatures } from '../vision/FeatureSchema';
 import { CoordinateManager } from '../calibration/CoordinateManager';
-import { PRETRAINED_GAZE_PRIOR } from './PretrainedWeights';
+import { SYNTHETIC_DEV_ONLY_PRIOR } from './PretrainedWeights';
 
 interface CandidateConfig {
   name: string;
   lambda: number;
   degree: number;
 }
-
-const GAZE_FEATURE_VERSION = 2;
 
 export class GazeModel {
   private modelX: RidgeRegression;
@@ -30,23 +29,30 @@ export class GazeModel {
   private bestModelName: string = 'Ridge (L2=0.01)';
   private bestCvScore: number = 0;
 
-  constructor(lambda: number = 0.01, degree: number = 1, loadPrior: boolean = false) {
+  constructor(lambda: number = 0.01, degree: number = 1) {
     this.modelX = new RidgeRegression(lambda, degree);
     this.modelY = new RidgeRegression(lambda, degree);
-    if (loadPrior) {
-      this.loadPretrainedPrior();
-    }
   }
 
   /**
-   * Loads the pre-trained offline Ridge Regression baseline prior from EyeControl ML Lab.
-   * Provides coarse gaze estimation before the user completes personalized calibration.
+   * Quarantined synthetic dev-only prior loader.
+   * Disabled by default; refuses to load incompatible schema/dimensions in production.
    */
-  public loadPretrainedPrior(): void {
-    this.modelX.loadModel(PRETRAINED_GAZE_PRIOR.weightsX, PRETRAINED_GAZE_PRIOR.interceptX, PRETRAINED_GAZE_PRIOR.normalizer);
-    this.modelY.loadModel(PRETRAINED_GAZE_PRIOR.weightsY, PRETRAINED_GAZE_PRIOR.interceptY, PRETRAINED_GAZE_PRIOR.normalizer);
+  public loadPretrainedPrior(options?: { allowSyntheticDevOnly?: boolean }): void {
+    if (!options?.allowSyntheticDevOnly) {
+      throw new Error(
+        'Refusing to load quarantined synthetic prior in production. Real user calibration is required.'
+      );
+    }
+    if (SYNTHETIC_DEV_ONLY_PRIOR.weightsX.length !== GAZE_REGRESSION_FEATURE_COUNT) {
+      throw new Error(
+        `Synthetic prior schema v${SYNTHETIC_DEV_ONLY_PRIOR.schemaVersion} (${SYNTHETIC_DEV_ONLY_PRIOR.weightsX.length} features) is incompatible with runtime v${GAZE_FEATURE_VERSION} (${GAZE_REGRESSION_FEATURE_COUNT} features).`
+      );
+    }
+    this.modelX.loadModel(SYNTHETIC_DEV_ONLY_PRIOR.weightsX, SYNTHETIC_DEV_ONLY_PRIOR.interceptX, SYNTHETIC_DEV_ONLY_PRIOR.normalizer);
+    this.modelY.loadModel(SYNTHETIC_DEV_ONLY_PRIOR.weightsY, SYNTHETIC_DEV_ONLY_PRIOR.interceptY, SYNTHETIC_DEV_ONLY_PRIOR.normalizer);
     this.isTrained = true;
-    this.bestModelName = 'Pretrained Ridge Prior (ML Lab)';
+    this.bestModelName = 'Quarantined Synthetic Prior (Dev Only)';
   }
 
   public setCentralBaseline(baseline: CentralBaselineData | null): void {
@@ -191,6 +197,7 @@ export class GazeModel {
 
     for (const sample of trainSamples) {
       const num = EyeFeatureExtractor.toNumericArray(sample.rawFeatureVector, this.centralBaseline);
+      assertValidRegressionFeatures(num, GAZE_REGRESSION_FEATURE_COUNT);
       X_train.push(num);
       yX_train.push(sample.target.normalizedX);
       yY_train.push(sample.target.normalizedY);
@@ -343,6 +350,7 @@ export class GazeModel {
     }
 
     const numeric = EyeFeatureExtractor.toNumericArray(featureVector, this.centralBaseline);
+    assertValidRegressionFeatures(numeric, GAZE_REGRESSION_FEATURE_COUNT);
     const normX = this.modelX.predict(numeric);
     const normY = this.modelY.predict(numeric);
 

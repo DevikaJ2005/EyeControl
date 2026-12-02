@@ -139,10 +139,17 @@ export class CalibrationManager {
     this.result = null;
     this.isPaused = false;
 
-    const grid = CalibrationPoints.get9PointGrid(screenWidth, screenHeight);
-    this.baselineTarget = grid.baselineTarget;
-    this.trainTargets = grid.trainTargets;
-    this.validationTargets = grid.validationTargets;
+    if (method === '17-point') {
+      const extGrid = CalibrationPoints.get17PointGrid(screenWidth, screenHeight);
+      this.baselineTarget = CalibrationPoints.getCentralBaselineTarget(screenWidth, screenHeight);
+      this.trainTargets = extGrid.trainTargets;
+      this.validationTargets = extGrid.validationTargets;
+    } else {
+      const grid = CalibrationPoints.get9PointGrid(screenWidth, screenHeight);
+      this.baselineTarget = grid.baselineTarget;
+      this.trainTargets = grid.trainTargets;
+      this.validationTargets = grid.validationTargets;
+    }
 
     // STEP B: Start Central Baseline acquisition (3.5 seconds = 35 frames)
     this.step = 'baseline';
@@ -248,10 +255,10 @@ export class CalibrationManager {
 
     this.gazeModel.setCentralBaseline(this.centralBaseline);
 
-    // Transition to Step C: 9-Point Calibration
+    // Transition to Step C: 9-Point or 17-Point Calibration
     this.step = 'calibrating';
     this.currentTargetIndex = 0;
-    this.statusMessage = 'Step 2/3: 9-Point Calibration. Look at each circle as it appears.';
+    this.statusMessage = `Step 2/3: ${this.trainTargets.length}-Point Calibration. Look at each circle as it appears.`;
     this.collector.startTarget(this.trainTargets[0], 20, 1000);
   }
 

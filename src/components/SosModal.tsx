@@ -10,7 +10,12 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { DwellButton } from './DwellButton';
 import { SpeechEngine } from '../speech/SpeechEngine';
-import { AlertOctagon, PhoneCall, Volume2, XCircle, Home, CheckCircle2 } from 'lucide-react';
+import {
+  ExternalHandoffStatus,
+  SosBroadcastLoop,
+  requestExternalDialerHandoff,
+} from '../services/SosService';
+import { AlertOctagon, Volume2, XCircle, Home, CheckCircle2 } from 'lucide-react';
 
 interface SosModalProps {
   isOpen: boolean;
@@ -28,8 +33,8 @@ export const SosModal: React.FC<SosModalProps> = ({
   onNavigateHome,
 }) => {
   const [isAlertBroadcasting, setIsAlertBroadcasting] = useState(false);
-  const [hasTriggeredExternal, setHasTriggeredExternal] = useState(false);
-  const alarmIntervalRef = useRef<any>(null);
+  const [externalHandoffStatus, setExternalHandoffStatus] = useState<ExternalHandoffStatus>('not_attempted');
+  const broadcastLoopRef = useRef<SosBroadcastLoop>(new SosBroadcastLoop(5000));
   const audioCtxRef = useRef<AudioContext | null>(null);
 
   const emergencyMessage = `Emergency assistance needed! This is an urgent alert from EyeControl. Please contact ${emergencyContactName || 'caregiver'} at ${emergencyContactPhone || 'the registered number'} immediately.`;
@@ -37,7 +42,7 @@ export const SosModal: React.FC<SosModalProps> = ({
   const playSirenChime = () => {
     try {
       if (!audioCtxRef.current) {
-        const AudioClass = window.AudioContext || (window as any).webkitAudioContext;
+        const AudioClass = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
         if (AudioClass) audioCtxRef.current = new AudioClass();
       }
       const ctx = audioCtxRef.current;
@@ -68,45 +73,35 @@ export const SosModal: React.FC<SosModalProps> = ({
   const startEmergencyBroadcast = () => {
     setIsAlertBroadcasting(true);
     const speech = SpeechEngine.getInstance();
-    playSirenChime();
+    broadcastLoopRef.current.start(
+      () => playSirenChime(),
+      (onEnd) => speech.speak(emergencyMessage, onEnd)
+    );
 
-    speech.speak(emergencyMessage, () => {
-      // Loop broadcast every 5 seconds until cancelled
-      if (isAlertBroadcasting) {
-        alarmIntervalRef.current = setTimeout(() => {
-          if (isOpen) {
-            playSirenChime();
-            speech.speak(emergencyMessage);
-          }
-        }, 5000);
-      }
-    });
-
-    // Try web share or tel trigger if available
-    if (emergencyContactPhone) {
-      try {
-        window.open(`tel:${emergencyContactPhone}`, '_blank');
-        setHasTriggeredExternal(true);
-      } catch {
-        // Popups or protocol handlers may be blocked in iframe/sandbox
-      }
-    }
+    const handoff = requestExternalDialerHandoff(emergencyContactPhone);
+    setExternalHandoffStatus(handoff.status);
   };
 
   const stopEmergencyBroadcast = () => {
+    broadcastLoopRef.current.stop();
     setIsAlertBroadcasting(false);
-    if (alarmIntervalRef.current) {
-      clearTimeout(alarmIntervalRef.current);
-    }
+    setExternalHandoffStatus('not_attempted');
     SpeechEngine.getInstance().stop();
     onClose();
   };
 
   useEffect(() => {
+    if (!isOpen) {
+      broadcastLoopRef.current.stop();
+      setIsAlertBroadcasting(false);
+      setExternalHandoffStatus('not_attempted');
+      SpeechEngine.getInstance().stop();
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
     return () => {
-      if (alarmIntervalRef.current) {
-        clearTimeout(alarmIntervalRef.current);
-      }
+      broadcastLoopRef.current.stop();
       SpeechEngine.getInstance().stop();
     };
   }, []);
@@ -195,9 +190,45 @@ export const SosModal: React.FC<SosModalProps> = ({
             </div>
           </div>
           <div style={{ fontSize: '1.15rem', fontWeight: 700, color: 'var(--secondary)' }}>
-            {emergencyContactPhone || '+1-555-0199'}
+            {emergencyContactPhone || 'Not configured'}
           </div>
         </div>
+
+        {/* Truthful External Delivery Status */}
+        {isAlertBroadcasting && (
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="sos-delivery-status"
+            style={{
+              width: '100%',
+              backgroundColor: externalHandoffStatus === 'handoff_failed' ? '#FEF2F2' : '#FFFBEB',
+              border: `1.5px solid ${externalHandoffStatus === 'handoff_failed' ? '#FCA5A5' : '#FCD34D'}`,
+              borderRadius: 'var(--radius-md)',
+              padding: '12px 16px',
+              fontSize: '0.92rem',
+              color: externalHandoffStatus === 'handoff_failed' ? '#991B1B' : '#92400E',
+              textAlign: 'left',
+              lineHeight: 1.45,
+            }}
+          >
+            {externalHandoffStatus === 'handoff_requested_unconfirmed' && (
+              <>
+                <strong>External call handoff requested (delivery unconfirmed):</strong> Local siren and speech alert are sounding on this device. Your browser cannot confirm whether the external phone/calling app completed the call.
+              </>
+            )}
+            {externalHandoffStatus === 'handoff_failed' && (
+              <>
+                <strong>External dialer handoff blocked or unavailable:</strong> Local siren and speech alert are sounding on this device, but automatic calling did not launch. Please place the call manually if needed.
+              </>
+            )}
+            {externalHandoffStatus === 'not_attempted' && (
+              <>
+                <strong>Local alert active only:</strong> No external phone number configured. Local siren and speech alert are sounding on this device.
+              </>
+            )}
+          </div>
+        )}
 
         {/* Action Controls */}
         <div style={{ display: 'flex', gap: '16px', width: '100%', justifyContent: 'center', flexWrap: 'wrap' }}>
@@ -228,7 +259,7 @@ export const SosModal: React.FC<SosModalProps> = ({
               }}
             >
               <CheckCircle2 size={22} />
-              <span>Alarm Sounding & Voice Repeating</span>
+              <span>Local Siren & Speech Active</span>
             </div>
           )}
 

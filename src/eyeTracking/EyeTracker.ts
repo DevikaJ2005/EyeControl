@@ -180,12 +180,16 @@ export class EyeTracker {
     let normPos: Point2D | null = null;
 
     if (featureVector && this.gazeModel.getIsTrained()) {
-      const pred = this.gazeModel.predict(featureVector);
-      if (!isNaN(pred.normalized.x) && !isNaN(pred.normalized.y) && !isNaN(pred.pixel.x) && !isNaN(pred.pixel.y)) {
-        normPos = applyGazeInversion(pred.normalized, this.invertX, this.invertY);
-        const pixel = CoordinateManager.normalizedToViewportPixels(normPos, vp);
-        rawX = pixel.x;
-        rawY = pixel.y;
+      try {
+        const pred = this.gazeModel.predict(featureVector);
+        if (Number.isFinite(pred.normalized.x) && Number.isFinite(pred.normalized.y) && Number.isFinite(pred.pixel.x) && Number.isFinite(pred.pixel.y)) {
+          normPos = applyGazeInversion(pred.normalized, this.invertX, this.invertY);
+          const pixel = CoordinateManager.normalizedToViewportPixels(normPos, vp);
+          rawX = pixel.x;
+          rawY = pixel.y;
+        }
+      } catch (err) {
+        console.warn('GazeModel prediction error, falling back safely:', err);
       }
     }
 
