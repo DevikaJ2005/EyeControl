@@ -4,7 +4,7 @@
  * and the 6 Main Screens.
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CameraManager } from './camera/CameraManager';
 import { CameraDiagnostics } from './camera/CameraDiagnostics';
 import { FaceLandmarkerService } from './vision/FaceLandmarker';
@@ -76,6 +76,7 @@ export const App: React.FC = () => {
   });
 
   const [currentPrediction, setCurrentPrediction] = useState<GazePrediction | null>(null);
+  const [eyeCalibrationActive, setEyeCalibrationActive] = useState(false);
   const [calibrationResult, setCalibrationResult] = useState<CalibrationResult | null>(null);
   const [overlayData, setOverlayData] = useState<EyeDiagnosticData | null>(null);
 
@@ -146,6 +147,16 @@ export const App: React.FC = () => {
     let profileKey = '';
     let disposed = false;
     const fitInProgress = () => ['baseline','calibrating','fitting','validating'].includes(calibrationManager.getState().step);
+    let interactionSuspended = false;
+    const releaseCalibrationListener = calibrationManager.subscribe(() => {
+      const active = fitInProgress();
+      if (active === interactionSuspended) return;
+      interactionSuspended = active;
+      cancelLocalInteraction();
+      extension.suspendGaze();
+      setCurrentPrediction(null);
+      setEyeCalibrationActive(active);
+    });
     const restoreEyeProfile = async (cameraId: string) => {
       if (fitInProgress()) return;
       const context = eyeCalibrationContext(cameraId);
@@ -157,7 +168,7 @@ export const App: React.FC = () => {
       setCalibrationResult(null);
       TrackingStateManager.getInstance().setHasCalibratedEye(false);
       const saved = await CalibrationStorage.loadEyeCalibration(context);
-      if (disposed || profileKey !== key || fitInProgress() || !saved?.passed || !gazeModel.deserialize(saved)) return;
+      if (disposed || profileKey !== key || fitInProgress() || !saved || !gazeModel.activateValidatedCalibration(saved)) return;
       eyeTracker.setCentralBaseline(saved.centralBaseline);
       setCalibrationResult(saved);
       TrackingStateManager.getInstance().setHasCalibratedEye(true);
@@ -171,7 +182,7 @@ export const App: React.FC = () => {
 
         const activeMode = settingsRef.current.inputMode;
 
-        if (activeMode === 'eye') {
+        if (activeMode === 'eye' || interactionSuspended) {
           // If currently in calibration page and actively recording baseline, target or validation
           const calibState = calibrationManager.getState();
           if (
@@ -376,6 +387,7 @@ export const App: React.FC = () => {
       window.removeEventListener('blur', cancelLocalInteraction);
       document.removeEventListener('visibilitychange', cancelLocalInteraction);
       releaseOwnershipListener();
+      releaseCalibrationListener();
       cameraManager.stopCamera();
     };
   }, []);
@@ -426,18 +438,23 @@ export const App: React.FC = () => {
     });
   };
 
-  const handleCalibrationComplete = () => {
+  const handleCalibrationComplete = useCallback(() => {
+    const inputMode = settingsRef.current.inputMode;
     if (gazeModelRef.current) {
-      setCalibrationResult(gazeModelRef.current.getLastCalibrationResult());
-      eyeTrackerRef.current?.setCentralBaseline(gazeModelRef.current.getCentralBaseline());
+      const calibration = gazeModelRef.current.getLastCalibrationResult();
+      setCalibrationResult(calibration);
+      if (inputMode === 'eye' && calibration?.passed) {
+        eyeTrackerRef.current?.setCentralBaseline(gazeModelRef.current.getCentralBaseline());
+        TrackingStateManager.getInstance().setHasCalibratedEye(true);
+      }
     }
     // Start tracking in eye or head tracker
-    if (settings.inputMode === 'eye') {
+    if (inputMode === 'eye') {
       eyeTrackerRef.current?.start();
     } else {
       headTrackerRef.current?.start();
     }
-  };
+  }, []);
 
   return (
     <div
@@ -588,7 +605,7 @@ export const App: React.FC = () => {
       <TrackingRecoveryBanner
         diagnosticInfo={diagnosticInfo}
         isResting={isResting}
-        isPaused={isPaused}
+        isPaused={isPaused || eyeCalibrationActive}
       />
 
       {/* Rest Mode Fullscreen Overlay with Hands-Free Wake Up Dwell Button & SOS */}
@@ -603,7 +620,7 @@ export const App: React.FC = () => {
         prediction={currentPrediction}
         mode={settings.inputMode}
         isResting={isResting}
-        isPaused={isPaused}
+        isPaused={isPaused || eyeCalibrationActive}
         grid={settings.gazeGrid}
         anchor={settings.gazeGridAnchor}
         debugGrid={settings.gazeGridDebug}

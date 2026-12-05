@@ -57,6 +57,9 @@ it('builds the neutral baseline exclusively from accepted post-settle frames', (
     }
     for (let frame = 0; frame < 35; frame++) manager.processFeatureVector(sample, 1920, 1080);
     expect(manager.getState().centralBaseline?.neutralLeftIris.x).toBe(0.53);
+    manager.processFeatureVector(sample, 1919, 1080);
+    expect(manager.getState().step).toBe('failed');
+    expect(manager.getState().statusMessage).toContain('viewport changed');
   } finally {
     clock.mockRestore();
   }
@@ -499,6 +502,11 @@ describe('Calibration & Validation Engine Unit Tests', () => {
     const probe = trainSamples[0].rawFeatureVector;
     expect(restoredModel.predict(probe).normalized.x).toBeCloseTo(model.predict(probe).normalized.x, 10);
     expect(restoredModel.predict(probe).normalized.y).toBeCloseTo(model.predict(probe).normalized.y, 10);
+    const activePrediction = restoredModel.predictRaw(probe);
+    expect(restoredModel.activateValidatedCalibration({...result,passed:false})).toBe(false);
+    expect(restoredModel.activateValidatedCalibration({...result,weightsY:[NaN]})).toBe(false);
+    expect(restoredModel.getLastCalibrationResult()).toBe(result);
+    expect(restoredModel.predictRaw(probe)).toEqual(activePrediction);
 
     const legacyCalibration: CalibrationResult = { ...result };
     delete (legacyCalibration as Partial<CalibrationResult>).centralBaseline;

@@ -383,22 +383,23 @@ export class GazeModel {
     return this.lastCalibrationResult;
   }
 
+  public activateValidatedCalibration(data: CalibrationResult): boolean {
+    return data.passed === true && this.deserialize(data);
+  }
+
   public deserialize(data: CalibrationResult): boolean {
     try {
       if (data.centralBaseline === undefined) {
         console.warn('Saved gaze calibration has no central baseline; recalibration is required.');
-        this.isTrained = false;
         return false;
       }
       if (data.featureVersion !== GAZE_FEATURE_VERSION) {
         console.warn('Saved gaze calibration uses outdated features; recalibration is required.');
-        this.isTrained = false;
         return false;
       }
 
-      this.screenWidth = data.screenResolution.width;
-      this.screenHeight = data.screenResolution.height;
-      this.centralBaseline = data.centralBaseline;
+      const {width,height} = data.screenResolution;
+      if (![width,height].every(value=>Number.isFinite(value) && value>0)) throw new Error('Invalid calibration viewport');
 
       const normalizer = {
         mean: data.meanFeatures,
@@ -406,12 +407,19 @@ export class GazeModel {
       };
       const degree = data.modelDegree ?? 1;
 
-      this.modelX.loadModel(data.weightsX, data.interceptX, normalizer, degree);
+      const modelX = new RidgeRegression();
+      const modelY = new RidgeRegression();
+      modelX.loadModel(data.weightsX, data.interceptX, normalizer, degree);
       const vertical = data.verticalModel;
       if (vertical && !['legacy', 'binocular', 'eye-width', 'left', 'right'].includes(vertical.kind)) {
         throw new Error('Unsupported vertical feature representation');
       }
-      this.modelY.loadModel(data.weightsY, data.interceptY, vertical ?? normalizer, vertical?.degree ?? degree);
+      modelY.loadModel(data.weightsY, data.interceptY, vertical ?? normalizer, vertical?.degree ?? degree);
+      this.modelX = modelX;
+      this.modelY = modelY;
+      this.screenWidth = width;
+      this.screenHeight = height;
+      this.centralBaseline = data.centralBaseline;
       this.verticalKind = vertical?.kind ?? 'legacy';
 
       this.lastCalibrationResult = data;
@@ -419,7 +427,6 @@ export class GazeModel {
       return true;
     } catch (err) {
       console.error('Failed to deserialize gaze model:', err);
-      this.isTrained = false;
       return false;
     }
   }

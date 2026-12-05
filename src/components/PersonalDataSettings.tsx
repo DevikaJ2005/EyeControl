@@ -66,14 +66,14 @@ export function PersonalDataSettings({ cameraId, captureWidth, captureHeight, re
       <br/>Active calibration version {current?.calibratedAt ?? 'unavailable'}
       <br/>Compatible retained sessions {compatible.length} · training samples {compatible.reduce((sum,item)=>sum+item.training.length,0)}
       <br/>Current validation {current ? `${current.overallAccuracyPercentage}% targets hit, ${current.meanValidationPixelError} px mean error` : 'unavailable'}</p>
-    <button type="button" disabled={busy || compatible.length<4} onClick={()=>void run(async()=>{
+    <button type="button" disabled title="Paused during gaze regression recovery" onClick={()=>void run(async()=>{
       await new Promise(resolve=>setTimeout(resolve,0));
       const next = comparePersonalModels(compatible);
       await CalibrationStorage.savePersonalComparison(trainingKey,next);
       setReport(next);
       return next.eligibleForReview ? 'Candidate met the offline review criteria. Current calibration is still active.'
         : 'Candidate did not meet the offline review criteria.';
-    })}>Train and compare personal models</button>
+    })}>Personal model training paused</button>
     {report && <p>Compared {new Date(report.createdAt).toLocaleString()} · {report.candidate}<br/>
       Held-out median {Math.round(report.current.median)} → {Math.round(report.proposed.median)} px ·
       P90 {Math.round(report.current.p90)} → {Math.round(report.proposed.p90)} px</p>}

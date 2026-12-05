@@ -180,8 +180,13 @@ export class CalibrationManager {
   ): void {
     if (this.isPaused) return;
 
-    this.screenWidth = screenWidth;
-    this.screenHeight = screenHeight;
+    if (this.step !== 'baseline' && this.step !== 'calibrating' && this.step !== 'validating') return;
+    if (screenWidth !== this.screenWidth || screenHeight !== this.screenHeight) {
+      this.step = 'failed';
+      this.statusMessage = 'The browser viewport changed during calibration. Retry with the window size fixed.';
+      this.notify();
+      return;
+    }
 
     if (this.step === 'baseline') {
       const isDone = this.collector.addSample(features, isEyeRegionStable);
@@ -297,7 +302,7 @@ export class CalibrationManager {
       this.result = finalResult;
 
       if (finalResult.passed) {
-        if (!this.gazeModel.deserialize(finalResult)) throw new Error('Validated calibration could not be loaded.');
+        if (!this.gazeModel.activateValidatedCalibration(finalResult)) throw new Error('Validated calibration could not be loaded.');
         this.step = 'completed';
         this.statusMessage = `Calibration Passed! Validation Accuracy: ${finalResult.overallAccuracyPercentage}% (Mean Error: ${finalResult.meanValidationPixelError} px)`;
       } else {

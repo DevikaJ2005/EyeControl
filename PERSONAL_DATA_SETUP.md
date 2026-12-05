@@ -9,6 +9,8 @@
 
 ## Optional private training workflow
 
+Training jobs and local model comparisons are paused during gaze regression recovery. The backup controls remain available.
+
 1. Use a private GitHub repository containing this project at its root.
 2. In GitHub **Settings → Secrets and variables → Actions**, add **SUPABASE_URL** and **SUPABASE_SERVER_KEY**. Use a server secret beginning with **sb_secret_** for the second value. Keep the server key out of browser configuration and Git commits.
 3. Back up at least four successful, compatible calibrations. In Supabase **Table Editor → devices**, copy the device row’s **user_id** and **id**.

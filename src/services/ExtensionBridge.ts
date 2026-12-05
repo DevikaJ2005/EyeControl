@@ -113,6 +113,11 @@ export class ExtensionBridge {
    * Broadcasts via postMessage and BroadcastChannel for automatic zero-config bridging,
    * as well as direct chrome.runtime.sendMessage if extensionId is configured.
    */
+  public suspendGaze(): void {
+    this.lastStreamTime = -Infinity;
+    this.sendGazePoint(0, 0, 0);
+  }
+
   public sendGazePoint(x: number, y: number, confidence: number, deliberateClosure = false): void {
     const now = performance.now();
     if (now - this.lastStreamTime < 30) return; // ~33 FPS throttle

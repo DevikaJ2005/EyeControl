@@ -163,7 +163,7 @@ export class SelectionManager {
       confidence.systemStatus === 'calibration_required' ||
       confidence.systemStatus === 'validation_failed' ||
       confidence.systemStatus === 'camera_unavailable' ||
-      confidence.systemStatus === 'eyes_not_detected';
+      (confidence.systemStatus === 'eyes_not_detected' && !confidence.canConfirmBlink);
 
     // 0. Mandatory Safety Gate: cancel selection on tracking loss, uncalibrated state, or non-blink unreliability
     if (

@@ -87,7 +87,9 @@ export class CalibrationStorage {
     result: CalibrationResult, context?: EyeCalibrationContext,
     labelled?: Pick<LabelledSession, 'training' | 'validation' | 'rejections'>
   ): Promise<void> {
-    if (!result.passed) return;
+    if (!result.passed || result.featureVersion !== GAZE_FEATURE_VERSION ||
+        (context && (result.screenResolution?.width !== context.viewportWidth ||
+          result.screenResolution?.height !== context.viewportHeight))) return;
     const db = await this.getDB();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_CALIBRATION, 'readwrite');
@@ -128,18 +130,30 @@ export class CalibrationStorage {
       return await new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_CALIBRATION, 'readonly');
         const store = tx.objectStore(STORE_CALIBRATION);
+        const usable = (result?: CalibrationResult): result is CalibrationResult =>
+          result?.passed === true && result.featureVersion === GAZE_FEATURE_VERSION &&
+          (!context || (result.screenResolution?.width === context.viewportWidth &&
+            result.screenResolution?.height === context.viewportHeight));
         if (context?.cameraId) {
-          const profile = store.get(eyeCalibrationKey(context));
+          const key = eyeCalibrationKey(context);
+          const profile = store.get(key);
           profile.onsuccess = () => {
-            if (profile.result) { resolve((profile.result as EyeCalibrationRecord).result); return; }
-            const scoped = store.get('eye_calibration_latest_profile');
-            scoped.onsuccess = () => {
-              if (scoped.result) { resolve(null); return; }
-              const legacy = store.get('eye_calibration_latest');
-              legacy.onsuccess = () => {
-                const result = legacy.result as CalibrationResult | undefined;
-                resolve(result?.screenResolution?.width === context.viewportWidth &&
-                        result?.screenResolution?.height === context.viewportHeight ? result : null);
+            const active = (profile.result as EyeCalibrationRecord | undefined)?.result;
+            if (usable(active)) { resolve(active); return; }
+            const history = store.openCursor(IDBKeyRange.bound('eye_history:', 'eye_history;'), 'prev');
+            history.onsuccess = () => {
+              const cursor = history.result;
+              if (cursor) {
+                const record = cursor.value as EyeCalibrationRecord;
+                if (eyeCalibrationKey(record.context) === key && usable(record.result)) resolve(record.result);
+                else cursor.continue();
+                return;
+              }
+              const scoped = store.get('eye_calibration_latest_profile');
+              scoped.onsuccess = () => {
+                if (scoped.result) { resolve(null); return; }
+                const legacy = store.get('eye_calibration_latest');
+                legacy.onsuccess = () => resolve(usable(legacy.result) ? legacy.result : null);
               };
             };
           };
@@ -149,9 +163,7 @@ export class CalibrationStorage {
         const req = store.get('eye_calibration_latest');
         req.onsuccess = () => {
           const result = req.result as CalibrationResult | undefined;
-          const compatible = !context || (result?.screenResolution?.width === context.viewportWidth &&
-            result?.screenResolution?.height === context.viewportHeight);
-          resolve(compatible ? result ?? null : null);
+          resolve(usable(result) ? result : null);
         };
         req.onerror = () => reject(req.error);
       });

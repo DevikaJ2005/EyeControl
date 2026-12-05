@@ -21,7 +21,8 @@ concurrency:
 
 jobs:
   compare:
-    if: github.event.repository.private && (github.event_name == 'workflow_dispatch' || vars.ENABLE_PERSONAL_TRAINING_SCHEDULE == 'true')
+    # Paused during gaze regression recovery, including manual dispatch.
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

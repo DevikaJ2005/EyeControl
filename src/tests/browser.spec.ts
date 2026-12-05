@@ -7,7 +7,8 @@ test.describe('EyeControl Milestone 1 Browser Verification', () => {
     const result = await page.evaluate(async ()=>{
       const {CalibrationStorage,eyeCalibrationContext}=await import('/src/storage/CalibrationStorage.ts');
       const context=eyeCalibrationContext('browser-test-camera');
-      const model={calibratedAt:'2026-01-01T00:00:00.000Z',featureVersion:2,passed:false};
+      const model={calibratedAt:'2026-01-01T00:00:00.000Z',featureVersion:2,passed:false,
+        screenResolution:{width:context.viewportWidth,height:context.viewportHeight}};
       const sample={timestamp:1, target:{id:'training-target',normalizedX:.5,normalizedY:.5},
         rawFeatureVector:{leftIrisX:.5,leftIrisY:.5,rightIrisX:.5,rightIrisY:.5,leftOpenness:.3,rightOpenness:.3,
           headYaw:0,headPitch:0,headRoll:0,faceCenterX:.5,faceCenterY:.5,faceScale:.3,timestamp:1}};
@@ -15,12 +16,29 @@ test.describe('EyeControl Milestone 1 Browser Verification', () => {
       await CalibrationStorage.saveEyeCalibration(model,context,data);
       const failed=(await CalibrationStorage.loadLabelledSessions()).length;
       await CalibrationStorage.saveEyeCalibration({...model,passed:true},context,data);
+      await CalibrationStorage.saveEyeCalibration({...model,calibratedAt:'2026-01-02T00:00:00.000Z'},context,data);
+      const afterFailure=(await CalibrationStorage.loadEyeCalibration(context))?.calibratedAt;
+      const db=await new Promise((resolve,reject)=>{
+        const req=indexedDB.open('EyeControlDB');
+        req.onsuccess=()=>resolve(req.result);
+        req.onerror=()=>reject(req.error);
+      });
+      const {eyeCalibrationKey}=await import('/src/storage/CalibrationStorage.ts');
+      await new Promise<void>((resolve,reject)=>{
+        const tx=db.transaction('calibration','readwrite');
+        tx.objectStore('calibration').put({context,result:model},eyeCalibrationKey(context));
+        tx.oncomplete=()=>resolve();
+        tx.onabort=()=>reject(tx.error);
+      });
+      db.close();
+      const fallback=(await CalibrationStorage.loadEyeCalibration(context))?.calibratedAt;
       const sessions=await CalibrationStorage.loadLabelledSessions();
       await CalibrationStorage.deleteCalibrations();
-      return {failed, training:sessions[0].training.length, validation:sessions[0].validation.length,
+      return {failed,afterFailure,fallback,training:sessions[0].training.length, validation:sessions[0].validation.length,
         afterDeletion:(await CalibrationStorage.loadLabelledSessions()).length};
     });
-    expect(result).toEqual({failed:0,training:1,validation:1,afterDeletion:0});
+    expect(result).toEqual({failed:0,afterFailure:'2026-01-01T00:00:00.000Z',fallback:'2026-01-01T00:00:00.000Z',
+      training:1,validation:1,afterDeletion:0});
   });
   test('keeps every dashboard tile readable through actual gaze dwell feedback', async ({page})=>{
     await page.goto('/',{waitUntil:'commit'});

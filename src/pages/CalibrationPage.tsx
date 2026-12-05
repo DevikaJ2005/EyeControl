@@ -6,7 +6,7 @@
  * Includes Live Camera Preview, Caregiver manual controls, and comprehensive validation report.
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CalibrationManager, CalibrationState } from '../calibration/CalibrationManager';
 import { HeadTracker } from '../headTracking/HeadTracker';
 import {
@@ -94,12 +94,14 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
     }
   }, [mode, headTracker]);
 
-  // Subscribe to eye calibration manager
+  const handledCalibration = useRef<CalibrationResult | null>(null);
+  // Subscribing emits the current result immediately, including after a rerender.
   useEffect(() => {
     if (mode === 'eye') {
       const unsub = calibrationManager.subscribe((state) => {
         setCalibState(state);
-        if (state.step === 'completed' && state.result?.passed) {
+        if (state.step === 'completed' && state.result?.passed && handledCalibration.current !== state.result) {
+          handledCalibration.current = state.result;
           setIsCalibratingEye(false);
           const result = state.result;
           const context = {...eyeCalibrationContext(diagnosticInfo.deviceId),
