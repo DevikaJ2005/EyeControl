@@ -11,9 +11,16 @@ import { DwellButton } from './DwellButton';
 import { SpeechEngine } from '../speech/SpeechEngine';
 import { CalibrationStorage } from '../storage/CalibrationStorage';
 import { ExtensionBridge } from '../services/ExtensionBridge';
+import { SelectionManager } from '../interaction/SelectionManager';
+const PersonalDataSettings = React.lazy(async () => ({
+  default: (await import('./PersonalDataSettings')).PersonalDataSettings,
+}));
 import { X, Volume2, Eye, Compass, RefreshCw, Trash2, Check, Chrome, Link } from 'lucide-react';
 
 interface SettingsDrawerProps {
+  cameraId?: string;
+  captureWidth?: number;
+  captureHeight?: number;
   isOpen: boolean;
   onClose: () => void;
   settings: UserAccessibilitySettings;
@@ -29,9 +36,32 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   onUpdateSettings,
   onNavigateRecalibrate,
   onCalibrationsDeleted,
+  cameraId = '',
+  captureWidth,
+  captureHeight,
 }) => {
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [blinkPractice, setBlinkPractice] = useState<number[] | null>(null);
+  const practicingBlink = blinkPractice !== null;
+  useEffect(()=>{
+    if (!practicingBlink) return;
+    const stopPractice = () => {
+      SelectionManager.getInstance().practiceBlink();
+      setBlinkPractice(null);
+    };
+    const timeout = window.setTimeout(stopPractice, 18000);
+    const cancel = (event: KeyboardEvent) => { if (event.key === 'Escape') stopPractice(); };
+    window.addEventListener('keydown', cancel);
+    return ()=>{
+      window.clearTimeout(timeout);
+      window.removeEventListener('keydown', cancel);
+    };
+  },[practicingBlink]);
+  useEffect(() => {
+    if (!isOpen) setBlinkPractice(null);
+    return () => SelectionManager.getInstance().practiceBlink();
+  }, [isOpen]);
 
   useEffect(() => {
     if (isOpen) {
@@ -159,6 +189,28 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         </section>
 
         {/* 3. Dwell Duration */}
+        <section style={{display:'grid',gap:8}}>
+          <label>Gaze selection <select value={settings.selectionMethod ?? 'hybrid'}
+            onChange={e=>onUpdateSettings({selectionMethod:e.target.value as UserAccessibilitySettings['selectionMethod']})}>
+            <option value="dwell">Dwell only</option><option value="blink">Intentional blink only</option>
+            <option value="hybrid">Dwell and intentional blink</option>
+          </select></label>
+          <label>Intentional blink duration <select value={settings.blinkDurationMs ?? 550}
+            onChange={e=>onUpdateSettings({blinkDurationMs:Number(e.target.value)})}>
+            {[450,550,700,850,1000].map(ms=><option key={ms} value={ms}>{ms} ms</option>)}
+          </select></label>
+          <button type="button" onClick={()=>{
+            if (blinkPractice !== null) {
+              SelectionManager.getInstance().practiceBlink();
+              setBlinkPractice(null);
+            } else {
+              setBlinkPractice([]);
+              SelectionManager.getInstance().practiceBlink(ms=>setBlinkPractice(old=>old ? [...old.slice(-2),ms] : old));
+            }
+          }}>{blinkPractice === null ? 'Practice deliberate blinking' : 'End blink practice'}</button>
+          {blinkPractice !== null && <p role="status">Close both eyes deliberately, then reopen. Gaze selection is paused during practice.
+            {' '}{blinkPractice.length ? `Measured closures ${blinkPractice.join(', ')} ms. Adjust the duration above if needed.` : 'Waiting for a complete closure.'}</p>}
+        </section>
         <section style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
           <h3 style={{ fontSize: 'var(--font-size-md)', color: 'var(--text-secondary)' }}>
             Dwell Time (Hold gaze to click)
@@ -311,6 +363,22 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         </section>
 
         {/* 7. Delete Saved Calibration */}
+        <React.Suspense fallback={null}>
+          <PersonalDataSettings cameraId={cameraId} captureWidth={captureWidth} captureHeight={captureHeight} retain={!!settings.retainPersonalSamples}
+            setRetain={retainPersonalSamples=>onUpdateSettings({retainPersonalSamples})}/>
+        </React.Suspense>
+        <section style={{display:'grid',gap:8}}>
+          <label>Gaze regions <select value={settings.gazeGrid ?? 'adaptive'}
+            onChange={e=>onUpdateSettings({gazeGrid:e.target.value as UserAccessibilitySettings['gazeGrid']})}>
+            <option value="adaptive">Adaptive interactive targets</option>
+            <option value="2x2">2 × 2</option><option value="3x2">3 × 2</option>
+            <option value="3x3">3 × 3</option><option value="4x4">4 × 4</option>
+          </select></label>
+          <label><input type="checkbox" checked={!!settings.gazeGridAnchor}
+            onChange={e=>onUpdateSettings({gazeGridAnchor:e.target.checked})}/> Anchor the displayed cursor</label>
+          <label><input type="checkbox" checked={!!settings.gazeGridDebug}
+            onChange={e=>onUpdateSettings({gazeGridDebug:e.target.checked})}/> Show region overlay</label>
+        </section>
         <section style={{ marginTop: 'auto', paddingTop: '16px', borderTop: '1px solid var(--border)' }}>
           {!showDeleteConfirm ? (
             <DwellButton

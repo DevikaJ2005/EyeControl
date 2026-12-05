@@ -123,6 +123,26 @@ export const App: React.FC = () => {
     calibrationManagerRef.current = calibrationManager;
 
     const selectionManager = SelectionManager.getInstance();
+    let lastLocalFrame = -Infinity;
+    const extension = ExtensionBridge.getInstance();
+    const cancelLocalInteraction = () => {
+      lastLocalFrame = -Infinity;
+      selectionManager.cancel();
+    };
+    const handleLocalPrediction = (prediction: GazePrediction) => {
+      const now = performance.now();
+      if (!extension.allowsLocalGaze() || document.hidden || !document.hasFocus() || !Number.isFinite(prediction.timestamp) ||
+        now-prediction.timestamp > 220 || prediction.timestamp-now > 100) {
+        cancelLocalInteraction();
+        return;
+      }
+      if (now-lastLocalFrame > 250) selectionManager.cancel();
+      lastLocalFrame = now;
+      selectionManager.update({x:prediction.filteredX,y:prediction.filteredY},prediction.confidence,now);
+    };
+    window.addEventListener('blur', cancelLocalInteraction);
+    document.addEventListener('visibilitychange', cancelLocalInteraction);
+    const releaseOwnershipListener = extension.onOwnershipChange(cancelLocalInteraction);
     let profileKey = '';
     let disposed = false;
     const fitInProgress = () => ['baseline','calibrating','fitting','validating'].includes(calibrationManager.getState().step);
@@ -197,8 +217,9 @@ export const App: React.FC = () => {
 
               if (fv) {
                 calibrationManager.processFeatureVector(fv, window.innerWidth, window.innerHeight, isStable);
-              }
+              } else calibrationManager.markUnavailable('invalid eye geometry');
             } else {
+              calibrationManager.markUnavailable('face unavailable');
               setOverlayData(null);
               eyeTracker.getAdaptiveTracker().processFrame(null, null, video.videoWidth || 640, video.videoHeight || 480);
               setAdaptiveState(eyeTracker.getAdaptiveTracker().getState());
@@ -226,10 +247,7 @@ export const App: React.FC = () => {
 
               // Mandatory safety gate: pass prediction to SelectionManager (which enforces
               // calibration/confidence/recovery checks) and stream to extension ONLY when reliable.
-              selectionManager.update(
-                { x: pred.filteredX, y: pred.filteredY },
-                pred.confidence
-              );
+              handleLocalPrediction(pred);
 
               if (pred.confidence.isReliable && !pred.confidence.isBlinking) {
                 ExtensionBridge.getInstance().sendGazePoint(
@@ -238,7 +256,7 @@ export const App: React.FC = () => {
                   pred.confidence.confidence
                 );
               } else {
-                ExtensionBridge.getInstance().sendGazePoint(0, 0, 0);
+                ExtensionBridge.getInstance().sendGazePoint(0, 0, 0, pred.confidence.canConfirmBlink === true);
               }
             }
           }
@@ -266,10 +284,7 @@ export const App: React.FC = () => {
               pred.confidence.reason
             );
             // Update selection engine with head pointer point (safety-gated inside SelectionManager)
-            selectionManager.update(
-              { x: pred.filteredX, y: pred.filteredY },
-              pred.confidence
-            );
+            handleLocalPrediction(pred);
             if (pred.confidence.isReliable) {
               ExtensionBridge.getInstance().sendGazePoint(
                 pred.filteredX,
@@ -300,6 +315,8 @@ export const App: React.FC = () => {
     AccessibilityManager.getInstance().initialize().then((loadedSettings) => {
       setSettings(loadedSettings);
       selectionManager.getDwellEngine().setDwellDuration(loadedSettings.dwellDurationMs);
+      selectionManager.setSelectionMethod(loadedSettings.selectionMethod ?? 'hybrid');
+      selectionManager.setBlinkDuration(loadedSettings.blinkDurationMs ?? 550);
       selectionManager.setSoundFeedback(loadedSettings.soundFeedback);
       ExtensionBridge.getInstance().syncSettings({
         dwellTimeMs: loadedSettings.dwellDurationMs,
@@ -356,6 +373,9 @@ export const App: React.FC = () => {
       disposed = true;
       window.removeEventListener('resize', onResize);
       window.removeEventListener('keydown', handleGlobalEmergencyKey);
+      window.removeEventListener('blur', cancelLocalInteraction);
+      document.removeEventListener('visibilitychange', cancelLocalInteraction);
+      releaseOwnershipListener();
       cameraManager.stopCamera();
     };
   }, []);
@@ -387,6 +407,8 @@ export const App: React.FC = () => {
         SelectionManager.getInstance().getDwellEngine().setDwellDuration(updates.dwellDurationMs);
         ExtensionBridge.getInstance().syncSettings({ dwellTimeMs: updates.dwellDurationMs });
       }
+      if (updates.selectionMethod) SelectionManager.getInstance().setSelectionMethod(updates.selectionMethod);
+      if (updates.blinkDurationMs !== undefined) SelectionManager.getInstance().setBlinkDuration(updates.blinkDurationMs);
       if (updates.soundFeedback !== undefined) {
         SelectionManager.getInstance().setSoundFeedback(updates.soundFeedback);
         ExtensionBridge.getInstance().syncSettings({ soundFeedback: updates.soundFeedback });
@@ -407,6 +429,7 @@ export const App: React.FC = () => {
   const handleCalibrationComplete = () => {
     if (gazeModelRef.current) {
       setCalibrationResult(gazeModelRef.current.getLastCalibrationResult());
+      eyeTrackerRef.current?.setCentralBaseline(gazeModelRef.current.getCentralBaseline());
     }
     // Start tracking in eye or head tracker
     if (settings.inputMode === 'eye') {
@@ -518,6 +541,7 @@ export const App: React.FC = () => {
             onToggleRest={handleToggleRest}
             onTriggerSos={() => setIsSosOpen(true)}
             dwellDurationMs={settings.dwellDurationMs}
+            selectionMethod={settings.selectionMethod}
             diagnosticInfo={diagnosticInfo}
             isCalibrated={!!calibrationResult?.passed}
           />
@@ -580,16 +604,25 @@ export const App: React.FC = () => {
         mode={settings.inputMode}
         isResting={isResting}
         isPaused={isPaused}
+        grid={settings.gazeGrid}
+        anchor={settings.gazeGridAnchor}
+        debugGrid={settings.gazeGridDebug}
       />
 
       {/* Accessible Settings Drawer */}
       <SettingsDrawer
+        cameraId={diagnosticInfo.deviceId}
+        captureWidth={diagnosticInfo.width}
+        captureHeight={diagnosticInfo.height}
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         settings={settings}
         onUpdateSettings={handleUpdateSettings}
         onNavigateRecalibrate={() => setCurrentPage('calibration')}
         onCalibrationsDeleted={() => {
+          gazeModelRef.current?.invalidateCalibration();
+          SelectionManager.getInstance().cancel();
+          TrackingStateManager.getInstance().setHasCalibratedEye(false);
           setCalibrationResult(null);
           setCurrentPage('setup');
         }}

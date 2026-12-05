@@ -13,11 +13,20 @@
 
   // Notify the web application that the extension bridge is active
   window.postMessage({ type: 'EYECONTROL_EXTENSION_INSTALLED', version: '1.0.0' }, '*');
+  chrome.runtime.onMessage.addListener(message=>{
+    if (message.type === 'EYECONTROL_LOCAL_OWNERSHIP') {
+      window.postMessage({type:message.type,allowed:message.allowed === true},location.origin);
+    }
+  });
 
   // Listen for gaze data streamed from the EyeControl application
   window.addEventListener('message', (event) => {
     // Only accept messages from same window
-    if (event.source !== window) return;
+    if (event.source !== window || event.origin !== location.origin) return;
+    if (event.data?.type === 'EYECONTROL_REQUEST_LOCAL_OWNERSHIP') {
+      chrome.runtime.sendMessage({type:event.data.type}).catch(()=>{});
+      return;
+    }
 
     if (event.data && event.data.type === 'EYECONTROL_GAZE_STREAM') {
       try {

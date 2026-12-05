@@ -21,6 +21,35 @@ import { DwellEngine } from '../interaction/DwellEngine';
 import { CalibrationManager } from '../calibration/CalibrationManager';
 import { CoordinateManager } from '../calibration/CoordinateManager';
 import { DEFAULT_SETTINGS } from '../accessibility/AccessibilitySettings';
+
+it('confirmed blink selection requires reopening on the same reliable target', () => {
+  const selection = SelectionManager.getInstance();
+  selection.reset();
+  selection.setSelectionMethod('blink');
+  selection.setSoundFeedback(false);
+  const clicked = vi.fn();
+  const rect = {left:100,right:220,top:100,bottom:170,width:120,height:70} as DOMRect;
+  selection.registerTarget({id:'blink-confirm',label:'Blink confirm',element:{getBoundingClientRect:()=>rect} as HTMLElement,
+    rect,onSelect:clicked});
+  const point = {x:160,y:125};
+  const open = {confidence:.95,isReliable:true,isBlinking:false,isFaceLost:false,isPoseExtreme:false,isOutOfBounds:false};
+  const closed = {...open,isReliable:false,isBlinking:true,canConfirmBlink:true};
+  selection.update(point,open,0);
+  selection.update(point,closed,100);
+  selection.update(point,open,220);
+  expect(clicked).not.toHaveBeenCalled();
+  for(const t of [300,400,500,600,700,800,900]) selection.update(point,closed,t);
+  expect(clicked).not.toHaveBeenCalled();
+  selection.update(point,open,950);
+  selection.update(point,open,1000);
+  expect(clicked).toHaveBeenCalledTimes(1);
+  selection.update(point,closed,1100);
+  selection.update(point,closed,1400);
+  selection.update(point,open,1800);
+  expect(clicked).toHaveBeenCalledTimes(1);
+  selection.setSelectionMethod('hybrid');
+  selection.reset();
+});
 import { ExtensionBridge } from '../services/ExtensionBridge';
 import { SosBroadcastLoop, requestExternalDialerHandoff } from '../services/SosService';
 import { EyeFeatureVector, GazeConfidenceResult } from '../types/tracking';

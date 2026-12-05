@@ -1,0 +1,39 @@
+name: Personal model training
+
+on:
+  workflow_dispatch:
+    inputs:
+      user_id:
+        description: Supabase user UUID
+        required: true
+      device_id:
+        description: Device ID from the Supabase devices table
+        required: true
+  schedule:
+    - cron: '21 4 * * 0'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eyecontrol-personal-training
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    if: github.event.repository.private && (github.event_name == 'workflow_dispatch' || vars.ENABLE_PERSONAL_TRAINING_SCHEDULE == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm exec --no -- esbuild scripts/trainPersonalCloud.ts --bundle --platform=node --format=esm --packages=external --outfile=.personal-training.mjs
+      - run: node .personal-training.mjs
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVER_KEY: ${{ secrets.SUPABASE_SERVER_KEY }}
+          TRAINING_USER_ID: ${{ inputs.user_id || vars.TRAINING_USER_ID }}
+          TRAINING_DEVICE_ID: ${{ inputs.device_id || vars.TRAINING_DEVICE_ID }}

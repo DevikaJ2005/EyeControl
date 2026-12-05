@@ -133,9 +133,9 @@
   <div class="setting-group">
     <label class="setting-label">Gaze Navigation Mode:</label>
     <select id="nav-mode-select">
-      <option value="gaze-zone" selected>Gaze-Zone Scrolling (Top/Bottom Zones)</option>
+      <option value="gaze-zone">Scroll (Top/Bottom Zones)</option>
       <option value="grid">Two-stage grid mode</option>
-      <option value="manual">Direct Gaze Pointer</option>
+      <option value="manual" selected>Browse and select</option>
     </select>
   </div>
 
@@ -143,8 +143,10 @@
     <label for="grid-size-select" class="setting-label">Gaze grid size</label>
     <select id="grid-size-select">
       <option value="2">2 × 2</option>
+      <option value="3x2">3 × 2</option>
       <option value="3" selected>3 × 3</option>
       <option value="4">4 × 4</option>
+      <option value="adaptive">Adaptive targets</option>
     </select>
   </div>
 
@@ -158,6 +160,16 @@
     </select>
   </div>
 
+  <div class="setting-group">
+    <label for="scroll-rate" class="setting-label">Scroll speed (pixels/second)</label>
+    <input id="scroll-rate" type="number" min="40" max="260" value="115">
+    <label for="scroll-delay" class="setting-label">Scroll start delay (ms)</label>
+    <input id="scroll-delay" type="number" min="350" max="1500" value="650">
+  </div>
+  <label class="toggle-row">Anchor cursor <input type="checkbox" id="anchor-check"></label>
+  <label class="toggle-row">Close controlled tab after returning <input type="checkbox" id="return-close-check"></label>
+  <label for="return-gesture">Return gesture</label>
+  <select id="return-gesture"><option value="off">Off</option><option value="long">Long blink (1.1 s)</option><option value="five">Five deliberate blinks</option></select>
   <div class="toggle-row">
     <span>Debug Mode (Show Grid & HUD)</span>
     <input type="checkbox" id="debug-mode-check">

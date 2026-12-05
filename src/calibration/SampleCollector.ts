@@ -7,6 +7,19 @@ import { CalibrationTarget, CalibrationSample, EyeFeatureVector } from '../types
 import { EyeFeatureExtractor } from '../vision/EyeFeatureExtractor';
 
 export class SampleCollector {
+  private rejections: Record<string, number> = {};
+
+  public resetRejections(): void { this.rejections = {}; }
+  public getRejections(): Record<string, number> { return {...this.rejections}; }
+  public markUnavailable(reason: string): void {
+    if (this.currentTarget && !this.isPaused && performance.now()-this.targetStartTime >= this.settlingDurationMs) {
+      this.reject(reason);
+    }
+  }
+  private reject(reason: string): false {
+    this.rejections[reason] = (this.rejections[reason] ?? 0) + 1;
+    return false;
+  }
   private currentTarget: CalibrationTarget | null = null;
   private targetStartTime: number = 0;
   private settlingDurationMs: number = 1000; // 1 second to allow eye saccade to settle on target
@@ -38,7 +51,8 @@ export class SampleCollector {
    * Returns true if target sample collection is finished
    */
   public addSample(featureVector: EyeFeatureVector, isEyeRegionStable: boolean = true): boolean {
-    if (!this.currentTarget || this.isPaused || !isEyeRegionStable) return false;
+    if (!this.currentTarget || this.isPaused) return false;
+    if (!isEyeRegionStable) return this.reject('unstable eye region');
 
     const now = performance.now();
     const elapsed = now - this.targetStartTime;
@@ -50,12 +64,12 @@ export class SampleCollector {
 
     // 2. Reject blinks (either eye openness < 0.16)
     if (featureVector.leftOpenness < 0.16 || featureVector.rightOpenness < 0.16) {
-      return false;
+      return this.reject('closed or partially closed eye');
     }
 
     // 3. Reject extreme head rotation
     if (Math.abs(featureVector.headYaw) > 0.45 || Math.abs(featureVector.headPitch) > 0.4) {
-      return false;
+      return this.reject('head pose');
     }
 
     // 4. Reject sudden saccade spikes during fixation
@@ -72,7 +86,7 @@ export class SampleCollector {
       // Sudden jump > 0.08 normalized eye width indicates a saccade or tracking glitch
       if (deltaIrisLeft > 0.08 || deltaIrisRight > 0.08) {
         this.prevFeatureVector = featureVector;
-        return false;
+        return this.reject('iris movement spike');
       }
     }
 

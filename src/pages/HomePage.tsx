@@ -25,6 +25,7 @@ interface HomePageProps {
   onToggleRest?: () => void;
   onTriggerSos?: () => void;
   dwellDurationMs?: number;
+  selectionMethod?: 'dwell' | 'blink' | 'hybrid';
   diagnosticInfo?: CameraDiagnosticInfo;
   isCalibrated?: boolean;
 }
@@ -45,6 +46,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   onToggleRest,
   onTriggerSos,
   dwellDurationMs = 1000,
+  selectionMethod = 'hybrid',
   diagnosticInfo,
   isCalibrated = false,
 }) => {
@@ -284,7 +286,8 @@ export const HomePage: React.FC<HomePageProps> = ({
               marginLeft: '12px',
             }}
           >
-            Look at a block and hold {(dwellDurationMs / 1000).toFixed(1)} s, or blink
+            {selectionMethod === 'blink' ? 'Look at a block, close both eyes deliberately, then reopen' :
+              `Look at a block and hold ${(dwellDurationMs / 1000).toFixed(1)} s${selectionMethod === 'hybrid' ? ', or use a deliberate blink' : ''}`}
           </div>
         </div>
 
@@ -422,14 +425,14 @@ export const HomePage: React.FC<HomePageProps> = ({
                 padding: '30px 36px',
                 height: '100%',
                 width: '100%',
-                backgroundColor: block.bg,
-                border: isFocused ? '3.5px solid #FFFFFF' : 'none',
-                boxShadow: isFocused ? 'inset 0 0 32px rgba(255, 255, 255, 0.35), 0 0 24px rgba(255, 255, 255, 0.4)' : 'none',
-                filter: isFocused ? 'brightness(1.10)' : 'none',
+                background: block.bg,
+                color: '#FFFFFF',
+                border: 'none',
+                boxShadow: isFocused ? 'inset 0 0 0 3px rgba(255, 255, 255, 0.55)' : 'none',
                 cursor: 'pointer',
                 boxSizing: 'border-box',
                 borderRadius: 0,
-                transition: 'filter 120ms ease-out, border 120ms ease-out',
+                transition: 'box-shadow 120ms ease-out',
                 overflow: 'hidden',
                 textAlign: 'left',
               }}

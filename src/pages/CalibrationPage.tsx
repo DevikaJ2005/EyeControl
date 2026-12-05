@@ -101,7 +101,12 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
         setCalibState(state);
         if (state.step === 'completed' && state.result?.passed) {
           setIsCalibratingEye(false);
-          void CalibrationStorage.saveEyeCalibration(state.result, eyeCalibrationContext(diagnosticInfo.deviceId))
+          const result = state.result;
+          const context = {...eyeCalibrationContext(diagnosticInfo.deviceId),
+            captureWidth:diagnosticInfo.width,captureHeight:diagnosticInfo.height};
+          const samples = calibrationManager.getLabelledSamples();
+          void CalibrationStorage.loadSettings().then(settings => CalibrationStorage.saveEyeCalibration(result, context,
+            settings?.retainPersonalSamples ? samples : undefined))
             .catch(err => console.warn('Calibration could not be stored:', err));
           onCalibrationComplete();
         } else if (state.step === 'failed') {
@@ -110,7 +115,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
       });
       return unsub;
     }
-  }, [mode, calibrationManager, onCalibrationComplete, diagnosticInfo.deviceId]);
+  }, [mode, calibrationManager, onCalibrationComplete, diagnosticInfo.deviceId, diagnosticInfo.width, diagnosticInfo.height]);
 
   // Keyboard controls for caregiver/tester
   useEffect(() => {

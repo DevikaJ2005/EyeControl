@@ -296,7 +296,7 @@ export class EyeTracker {
     // In Adaptive Dual-View mode, enforce strict eye ROI reliability:
     // Suspend selection and mark unreliable if eye regions are lost or unstable
     if (this.adaptiveTracker.getConfigMode() === 'adaptive_dual_view') {
-      if (!adaptiveState.isDualEyeReliable) {
+      if (!adaptiveState.isDualEyeReliable && !confidence.canConfirmBlink) {
         confidence.isReliable = false;
         confidence.systemStatus = 'eyes_not_detected';
         confidence.reason = adaptiveState.repositionInstruction || 'Eye region lost or obscured';

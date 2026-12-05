@@ -9,6 +9,9 @@ export class ExtensionBridge {
   private extensionId: string | null = null;
   private isConnected: boolean = false;
   private lastStreamTime: number = 0;
+  private allowedLocally: boolean | null = null;
+  private readonly ownershipListeners = new Set<()=>void>();
+  private readonly controlSession = globalThis.crypto?.randomUUID?.() ?? String(Date.now());
   private broadcastChannel: BroadcastChannel | null = null;
 
   public static getInstance(): ExtensionBridge {
@@ -34,12 +37,27 @@ export class ExtensionBridge {
 
     if (typeof window !== 'undefined') {
       window.addEventListener('message', (event) => {
+        if (event.source !== window || event.origin !== location.origin) return;
+        if (event.data?.type === 'EYECONTROL_LOCAL_OWNERSHIP') {
+          this.allowedLocally = event.data.allowed === true;
+          this.ownershipListeners.forEach(listener=>listener());
+        }
         if (event.data && event.data.type === 'EYECONTROL_EXTENSION_INSTALLED') {
           this.isConnected = true;
           console.log('[ExtensionBridge] Auto-bridge extension detected and connected!');
         }
       });
+      window.postMessage({type:'EYECONTROL_REQUEST_LOCAL_OWNERSHIP'},location.origin);
     }
+  }
+
+  public allowsLocalGaze(): boolean {
+    return this.allowedLocally !== false;
+  }
+
+  public onOwnershipChange(listener: ()=>void) {
+    this.ownershipListeners.add(listener);
+    return ()=>this.ownershipListeners.delete(listener);
   }
 
   public detectExtension(): void {
@@ -95,7 +113,7 @@ export class ExtensionBridge {
    * Broadcasts via postMessage and BroadcastChannel for automatic zero-config bridging,
    * as well as direct chrome.runtime.sendMessage if extensionId is configured.
    */
-  public sendGazePoint(x: number, y: number, confidence: number): void {
+  public sendGazePoint(x: number, y: number, confidence: number, deliberateClosure = false): void {
     const now = performance.now();
     if (now - this.lastStreamTime < 30) return; // ~33 FPS throttle
     this.lastStreamTime = now;
@@ -107,18 +125,13 @@ export class ExtensionBridge {
       viewportWidth: window.innerWidth,
       viewportHeight: window.innerHeight,
       timestamp: Date.now(),
+      controlSession: this.controlSession,
+      deliberateClosure,
     };
 
     // 1. PostMessage auto-bridge (bridge_injector.js receives this on localhost)
     if (typeof window !== 'undefined') {
       window.postMessage({ type: 'EYECONTROL_GAZE_STREAM', payload }, window.location.origin);
-    }
-
-    // 2. BroadcastChannel
-    if (this.broadcastChannel) {
-      try {
-        this.broadcastChannel.postMessage({ type: 'EYECONTROL_GAZE_STREAM', payload });
-      } catch {}
     }
 
     // 3. Direct chrome.runtime.sendMessage if extension ID is configured

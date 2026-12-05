@@ -7,8 +7,8 @@
  * - Confidence state indicators & blink rejection
  */
 
-import React, { useEffect, useState } from 'react';
-import { GazePrediction } from '../types/tracking';
+import React, { useEffect, useRef, useState } from 'react';
+import { GazePrediction, UserAccessibilitySettings } from '../types/tracking';
 import { SelectionManager } from '../interaction/SelectionManager';
 import { DwellProgressUpdate } from '../interaction/DwellEngine';
 
@@ -17,6 +17,9 @@ interface EyeCursorProps {
   mode: 'eye' | 'head';
   isResting: boolean;
   isPaused: boolean;
+  grid?: UserAccessibilitySettings['gazeGrid'];
+  anchor?: boolean;
+  debugGrid?: boolean;
 }
 
 export const EyeCursor: React.FC<EyeCursorProps> = ({
@@ -24,8 +27,12 @@ export const EyeCursor: React.FC<EyeCursorProps> = ({
   mode: _mode,
   isResting,
   isPaused,
+  grid = 'adaptive',
+  anchor = false,
+  debugGrid = false,
 }) => {
   const [dwellProgress, setDwellProgress] = useState(0);
+  const heldCell = useRef<{col:number; row:number; layout:string}>();
 
   useEffect(() => {
     const dwellEngine = SelectionManager.getInstance().getDwellEngine();
@@ -36,6 +43,7 @@ export const EyeCursor: React.FC<EyeCursorProps> = ({
   }, []);
 
   if (isResting || isPaused || !prediction) {
+    heldCell.current = undefined;
     return null;
   }
 
@@ -49,12 +57,35 @@ export const EyeCursor: React.FC<EyeCursorProps> = ({
 
   // Check if magnetic target snapping is currently attracting the cursor
   const snappedPoint = SelectionManager.getInstance().getSnappedGazePoint();
-  const renderX = snappedPoint ? snappedPoint.x : filteredX;
-  const renderY = snappedPoint ? snappedPoint.y : filteredY;
+  const [cols,rows] = (grid === 'adaptive' ? '3x2' : grid).split('x').map(Number);
+  const w = window.innerWidth / cols, h = window.innerHeight / rows;
+  const layout = `${grid}/${w}/${h}`;
+  const reliable = isReliable && document.hasFocus() && !document.hidden;
+  if (!reliable) heldCell.current = undefined;
+  else {
+    const previous = heldCell.current;
+    const margin = 12 + (1 - Math.max(0,Math.min(1,confidence.confidence))) * 16;
+    if (!previous || previous.layout !== layout ||
+      filteredX < previous.col*w-margin || filteredX >= (previous.col+1)*w+margin ||
+      filteredY < previous.row*h-margin || filteredY >= (previous.row+1)*h+margin) {
+      heldCell.current = { layout,col:Math.max(0,Math.min(cols-1,Math.floor(filteredX/w))),
+        row:Math.max(0,Math.min(rows-1,Math.floor(filteredY/h))) };
+    }
+  }
+  const rect = reliable && grid === 'adaptive' ? SelectionManager.getInstance().getActiveHoveredTarget()?.element?.getBoundingClientRect() : undefined;
+  const cell = heldCell.current;
+  const renderX = anchor && rect ? rect.left+rect.width/2 : anchor && cell ? (cell.col+.5)*w : snappedPoint?.x ?? filteredX;
+  const renderY = anchor && rect ? rect.top+rect.height/2 : anchor && cell ? (cell.row+.5)*h : snappedPoint?.y ?? filteredY;
 
   const isDwelling = dwellProgress > 0 && dwellProgress < 1;
 
   return (
+    <>
+    {debugGrid && <div aria-hidden="true" style={{position:'fixed',inset:0,display:'grid',pointerEvents:'none',zIndex:9998,
+      gridTemplateColumns:`repeat(${cols},1fr)`,gridTemplateRows:`repeat(${rows},1fr)`}}>
+      {Array.from({length:cols*rows},(_, index)=><div key={index} style={{border:'1px solid #29a9ff66',
+        background:cell && cell.row*cols+cell.col===index?'#29a9ff22':undefined}}/>)}
+    </div>}
     <div
       style={{
         position: 'fixed',
@@ -166,5 +197,6 @@ export const EyeCursor: React.FC<EyeCursorProps> = ({
         </div>
       )}
     </div>
+    </>
   );
 };

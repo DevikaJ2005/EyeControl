@@ -180,6 +180,7 @@ export interface EyeFeatureVector {
 }
 
 export interface GazeConfidenceResult {
+  canConfirmBlink?: boolean;
   confidence: number; // 0.0 to 1.0
   isReliable: boolean;
   reason?: string;
@@ -302,6 +303,12 @@ export interface DwellTarget {
 export type DwellState = 'idle' | 'hovering' | 'dwelling' | 'selected' | 'rearming';
 
 export interface UserAccessibilitySettings {
+  selectionMethod?: 'dwell' | 'blink' | 'hybrid';
+  blinkDurationMs?: number;
+  retainPersonalSamples?: boolean;
+  gazeGrid?: 'adaptive' | '2x2' | '3x2' | '3x3' | '4x4';
+  gazeGridAnchor?: boolean;
+  gazeGridDebug?: boolean;
   inputMode: InputMode;
   trackingConfig?: TrackingConfigMode;
   dwellDurationMs: number;

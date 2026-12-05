@@ -1,6 +1,64 @@
 import { test, expect } from '@playwright/test';
 
 test.describe('EyeControl Milestone 1 Browser Verification', () => {
+  test('retains only deduplicated labelled data from successful compatible calibrations', async ({page})=>{
+    await page.goto('/',{waitUntil:'commit'});
+    await expect(page.locator('#block-6')).toBeVisible({timeout:30000});
+    const result = await page.evaluate(async ()=>{
+      const {CalibrationStorage,eyeCalibrationContext}=await import('/src/storage/CalibrationStorage.ts');
+      const context=eyeCalibrationContext('browser-test-camera');
+      const model={calibratedAt:'2026-01-01T00:00:00.000Z',featureVersion:2,passed:false};
+      const sample={timestamp:1, target:{id:'training-target',normalizedX:.5,normalizedY:.5},
+        rawFeatureVector:{leftIrisX:.5,leftIrisY:.5,rightIrisX:.5,rightIrisY:.5,leftOpenness:.3,rightOpenness:.3,
+          headYaw:0,headPitch:0,headRoll:0,faceCenterX:.5,faceCenterY:.5,faceScale:.3,timestamp:1}};
+      const data={training:[sample,sample,{...sample,timestamp:3,rawFeatureVector:{leftIrisX:.5}}],validation:[{...sample,timestamp:2}],rejections:{blink:2}};
+      await CalibrationStorage.saveEyeCalibration(model,context,data);
+      const failed=(await CalibrationStorage.loadLabelledSessions()).length;
+      await CalibrationStorage.saveEyeCalibration({...model,passed:true},context,data);
+      const sessions=await CalibrationStorage.loadLabelledSessions();
+      await CalibrationStorage.deleteCalibrations();
+      return {failed, training:sessions[0].training.length, validation:sessions[0].validation.length,
+        afterDeletion:(await CalibrationStorage.loadLabelledSessions()).length};
+    });
+    expect(result).toEqual({failed:0,training:1,validation:1,afterDeletion:0});
+  });
+  test('keeps every dashboard tile readable through actual gaze dwell feedback', async ({page})=>{
+    await page.goto('/',{waitUntil:'commit'});
+    await expect(page.locator('#block-6')).toBeVisible({timeout:30000});
+    const checks = await page.evaluate(async ()=>{
+      const loaded = performance.getEntriesByType('resource').find(entry=>
+        new URL(entry.name).pathname.endsWith('/src/interaction/SelectionManager.ts'));
+      const {SelectionManager}=await import(loaded?.name ?? '/src/interaction/SelectionManager.ts');
+      const selection=SelectionManager.getInstance();
+      selection.setRestMode(false);
+      selection.setSelectionMethod('dwell');
+      const ready={confidence:.95,isReliable:true,isBlinking:false,isOutOfBounds:false,isFaceLost:false,isPoseExtreme:false};
+      const colors = (tile: HTMLElement)=>[getComputedStyle(tile).backgroundColor,
+        getComputedStyle(tile.querySelector('h1')!).color,getComputedStyle(tile.querySelector('svg')!).color];
+      const result=[];
+      for(let i=1;i<=6;i++){
+        const tile=document.getElementById(`block-${i}`)!;
+        const rect=tile.getBoundingClientRect();
+        const point={x:rect.left+rect.width/2,y:rect.top+rect.height/2};
+        selection.cancel();
+        const normal=colors(tile);
+        const start=performance.now()+i*2000;
+        selection.update(point,ready,start);
+        selection.update(point,ready,start+500);
+        selection.update(point,ready,start+700);
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        result.push({id:tile.id,normal, active:colors(tile), lock:tile.dataset.gazeLock, dwell:tile.dataset.dwellState});
+      }
+      selection.cancel();
+      return result;
+    });
+    for(const check of checks){
+      expect(check.active).toEqual(check.normal);
+      expect(check.active[0]).not.toBe('rgb(255, 255, 255)');
+      expect(check.lock,check.id).toBe('target');
+      expect(check.dwell,check.id).toBe('dwelling');
+    }
+  });
   test('renders 6-block home dashboard with synchronized dwell text, SOS button, and zero console errors', async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (err) => errors.push(err.message));

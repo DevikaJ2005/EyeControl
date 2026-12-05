@@ -20,8 +20,14 @@ export class SelectionManager {
   // Selection method: hybrid (both dwell & intentional blink), dwell_only, or blink_only
   private selectionMethod: 'hybrid' | 'dwell' | 'blink' = 'hybrid';
   private blinkStartTime: number | null = null;
-  private intentionalBlinkTriggered: boolean = false;
-  private intentionalBlinkThresholdMs: number = 420; // 420ms deliberate eye closure to click
+  private intentionalBlinkThresholdMs = 550;
+  private blinkTarget: string | null = null;
+  private lastReliableAt = -Infinity;
+  private lastBlinkFrame = -Infinity;
+  private blinkFrames = 0;
+  private lastActivation = -Infinity;
+  private blinkRearmTarget: string | null = null;
+  private practice?: (duration: number) => void;
 
   // Hysteresis & Magnetic Snapping
   private lastHoveredTargetId: string | null = null;
@@ -49,6 +55,16 @@ export class SelectionManager {
 
   public setSelectionMethod(method: 'hybrid' | 'dwell' | 'blink'): void {
     this.selectionMethod = method;
+    this.cancel();
+  }
+
+  public setBlinkDuration(ms: number): void {
+    if (Number.isFinite(ms)) this.intentionalBlinkThresholdMs = Math.max(450, Math.min(1000, ms));
+  }
+
+  public practiceBlink(onDuration?: (duration: number) => void): void {
+    this.cancel();
+    this.practice = onDuration;
   }
 
   public getSelectionMethod(): 'hybrid' | 'dwell' | 'blink' {
@@ -75,21 +91,18 @@ export class SelectionManager {
 
   public setRestMode(active: boolean): void {
     this.isRestModeActive = active;
-    if (active) {
-      this.dwellEngine.cancel();
-      this.lastHoveredTargetId = null;
-      this.currentSnappedPoint = null;
-      this.blinkStartTime = null;
-      this.intentionalBlinkTriggered = false;
-    }
+    if (active) this.cancel();
   }
 
   public cancel(): void {
+    this.getActiveHoveredTarget()?.element?.removeAttribute?.('data-gaze-lock');
     this.dwellEngine.cancel();
     this.lastHoveredTargetId = null;
     this.currentSnappedPoint = null;
     this.blinkStartTime = null;
-    this.intentionalBlinkTriggered = false;
+    this.blinkTarget = null;
+    this.blinkRearmTarget = null;
+    this.lastReliableAt = -Infinity;
   }
 
   public getRestMode(): boolean {
@@ -113,12 +126,15 @@ export class SelectionManager {
 
   public reset(): void {
     this.targets.clear();
+    this.practice = undefined;
+    this.lastActivation = -Infinity;
     this.isRestModeActive = false;
     this.isReadingModeActive = false;
     this.lastHoveredTargetId = null;
     this.currentSnappedPoint = null;
     this.blinkStartTime = null;
-    this.intentionalBlinkTriggered = false;
+    this.blinkTarget = null;
+    this.lastReliableAt = -Infinity;
     this.requiresRecoveryStabilization = false;
     this.recoveryStartTime = null;
     this.dwellEngine.setOnSelect((targetId) => this.handleTargetSelected(targetId));
@@ -186,15 +202,11 @@ export class SelectionManager {
       (point.x <= 60 || (typeof window !== 'undefined' && point.x >= window.innerWidth - 60));
 
     if (isCornerAbort) {
-      this.dwellEngine.cancel();
-      this.lastHoveredTargetId = null;
-      this.currentSnappedPoint = null;
-      this.blinkStartTime = null;
-      this.intentionalBlinkTriggered = false;
+      this.cancel();
       return;
     }
 
-    if (this.isRestModeActive) {
+    if (this.isRestModeActive && !this.practice) {
       const wakeTargetId = this.findRestModeTarget(point);
       if (wakeTargetId) {
         this.computeMagneticSnap(point, wakeTargetId);
@@ -210,7 +222,11 @@ export class SelectionManager {
     const hoveredTargetId = confidence.isBlinking
       ? this.lastHoveredTargetId
       : this.findHoveredTargetWithProximity(point);
-    this.lastHoveredTargetId = hoveredTargetId;
+    if (hoveredTargetId !== this.lastHoveredTargetId) {
+      this.getActiveHoveredTarget()?.element?.removeAttribute?.('data-gaze-lock');
+      this.lastHoveredTargetId = hoveredTargetId;
+    }
+    this.getActiveHoveredTarget()?.element?.setAttribute?.('data-gaze-lock', confidence.canConfirmBlink ? 'blink' : 'target');
 
     if (hoveredTargetId) {
       this.computeMagneticSnap(point, hoveredTargetId);
@@ -218,33 +234,44 @@ export class SelectionManager {
       this.currentSnappedPoint = null;
     }
 
-    // 2. Intentional Blink-To-Click Gesture (Close eyes for >= 420ms to select reliably hovered target)
-    if (confidence.isBlinking) {
-      if (this.blinkStartTime === null) {
+    if (confidence.canConfirmBlink) {
+      if (now-this.lastReliableAt <= 200 && this.blinkStartTime === null) {
         this.blinkStartTime = now;
-        this.intentionalBlinkTriggered = false;
+        this.blinkFrames = 0;
+        this.blinkTarget = hoveredTargetId;
       }
-      const blinkDuration = now - this.blinkStartTime;
-
-      if (
-        (this.selectionMethod === 'hybrid' || this.selectionMethod === 'blink') &&
-        !this.intentionalBlinkTriggered &&
-        blinkDuration >= this.intentionalBlinkThresholdMs &&
-        blinkDuration <= 1500 &&
-        hoveredTargetId
-      ) {
-        this.intentionalBlinkTriggered = true;
-        this.handleTargetSelected(hoveredTargetId);
-        this.dwellEngine.resetDwell();
+      if (this.blinkFrames && now-this.lastBlinkFrame > 220) this.blinkTarget = null;
+      this.blinkFrames++;
+      this.lastBlinkFrame = now;
+    } else if (confidence.isBlinking) {
+      this.blinkStartTime = null;
+      this.blinkTarget = null;
+    } else {
+      const duration = now-(this.blinkStartTime ?? now);
+      const lockedTarget = this.blinkTarget;
+      const observed = this.blinkFrames >= 3 && now-this.lastBlinkFrame <= 220 && duration <= 1500;
+      this.blinkStartTime = null;
+      this.blinkTarget = null;
+      this.lastReliableAt = now;
+      if (hoveredTargetId !== this.blinkRearmTarget) this.blinkRearmTarget = null;
+      if (this.practice) {
+        if (observed && duration >= 250) this.practice(Math.round(duration));
         return;
       }
-    } else {
-      this.blinkStartTime = null;
-      this.intentionalBlinkTriggered = false;
+      if (observed && duration >= this.intentionalBlinkThresholdMs && this.selectionMethod !== 'dwell' &&
+          lockedTarget && lockedTarget === hoveredTargetId && lockedTarget !== this.blinkRearmTarget &&
+          now-this.lastActivation >= 700) {
+        this.lastActivation = now;
+        this.blinkRearmTarget = lockedTarget;
+        this.handleTargetSelected(lockedTarget);
+        this.dwellEngine.cancel();
+        return;
+      }
     }
 
     // 3. Continuous Dwell Timer Selection (if enabled)
-    if (this.selectionMethod !== 'blink') {
+    if (!this.practice && this.selectionMethod !== 'blink' && now-this.lastActivation >= 700 &&
+      (this.blinkRearmTarget === null || this.blinkRearmTarget !== hoveredTargetId)) {
       this.dwellEngine.update(hoveredTargetId, confidence, now);
     }
   }
@@ -360,6 +387,7 @@ export class SelectionManager {
   private handleTargetSelected(targetId: string): void {
     const target = this.targets.get(targetId);
     if (!target || target.disabled) return;
+    this.lastActivation = Math.max(this.lastActivation, this.lastReliableAt);
 
     if (this.soundFeedbackEnabled) {
       this.playSoftSelectionTone();

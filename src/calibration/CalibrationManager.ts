@@ -74,6 +74,18 @@ export class CalibrationManager {
     this.collector = new SampleCollector();
   }
 
+  public getLabelledSamples() {
+    return {
+      training: [...this.allTrainSamples],
+      validation: [...this.allValSamples],
+      rejections: this.collector.getRejections(),
+    };
+  }
+
+  public markUnavailable(reason: string): void {
+    this.collector.markUnavailable(reason);
+  }
+
   public subscribe(listener: CalibrationStateListener): () => void {
     this.listeners.add(listener);
     listener(this.getState());
@@ -133,6 +145,7 @@ export class CalibrationManager {
 
     this.allTrainSamples = [];
     this.allValSamples = [];
+    this.collector.resetRejections();
     this.centralBaseline = null;
     this.result = null;
     this.isPaused = false;
@@ -247,8 +260,6 @@ export class CalibrationManager {
       collectedAt: Date.now(),
     };
 
-    this.gazeModel.setCentralBaseline(this.centralBaseline);
-
     // Transition to Step C: 9-Point or 17-Point Calibration
     this.step = 'calibrating';
     this.currentTargetIndex = 0;
@@ -273,8 +284,9 @@ export class CalibrationManager {
       return;
     }
     try {
-      // Re-run evaluation with collected held-out validation samples
-      const finalResult = this.gazeModel.train(
+      const candidate = new GazeModel();
+      candidate.setCentralBaseline(this.centralBaseline);
+      const finalResult = candidate.train(
         this.allTrainSamples,
         this.allValSamples,
         this.screenWidth,
@@ -285,6 +297,7 @@ export class CalibrationManager {
       this.result = finalResult;
 
       if (finalResult.passed) {
+        if (!this.gazeModel.deserialize(finalResult)) throw new Error('Validated calibration could not be loaded.');
         this.step = 'completed';
         this.statusMessage = `Calibration Passed! Validation Accuracy: ${finalResult.overallAccuracyPercentage}% (Mean Error: ${finalResult.meanValidationPixelError} px)`;
       } else {

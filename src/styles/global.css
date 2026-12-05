@@ -62,3 +62,15 @@ a:hover {
   white-space: nowrap;
   border-width: 0;
 }
+.dwell-button[data-gaze-lock="target"] {
+  outline: 2px solid #69b8ff;
+  outline-offset: -3px;
+}
+.dwell-button[data-gaze-lock="blink"] {
+  outline: 3px dashed #89ceff;
+  outline-offset: -4px;
+}
+.dwell-button[data-dwell-state="selected"] {
+  outline: 3px solid #70dfb5;
+  outline-offset: -4px;
+}

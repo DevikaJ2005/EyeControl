@@ -22,12 +22,12 @@
     dwellTimeMs: 1000,
     gracePeriodMs: 450,
     decayRatePerSec: 1.2,
-    navigationMode: 'gaze-zone', // 'gaze-zone' | 'grid' | 'manual'
+    navigationMode: 'manual',
     gridRows: 3,
     gridCols: 3,
     debugMode: false,
-    scrollSpeed: 4.0,
-    scrollThresholdMs: 350,
+    scrollPixelsPerSecond: 115,
+    scrollThresholdMs: 650,
     magneticSnap: true,
     soundFeedback: true,
     highlightElements: true,
@@ -97,6 +97,7 @@
   let scrollZoneUp = null;
   let scrollZoneDown = null;
   let dockRoot = null;
+  let settingsRevision = 0;
   let hudRoot = null;
 
   // =========================================================================
@@ -203,12 +204,9 @@
     diagnostics.scrollPosBefore = Math.round(before);
 
     if (container === window || container === document.documentElement || container === document.body) {
-      window.scrollBy({ top: deltaY, behavior: smooth ? 'smooth' : 'auto' });
-      if (document.scrollingElement && document.scrollingElement !== container) {
-        document.scrollingElement.scrollBy({ top: deltaY, behavior: smooth ? 'smooth' : 'auto' });
-      }
+      window.scrollBy({ top: deltaY, behavior: smooth ? 'smooth' : 'instant' });
     } else {
-      container.scrollBy({ top: deltaY, behavior: smooth ? 'smooth' : 'auto' });
+      container.scrollBy({ top: deltaY, behavior: smooth ? 'smooth' : 'instant' });
     }
 
     const after = getContainerScrollPos(container);
@@ -230,8 +228,8 @@
     }
 
     const vh = window.innerHeight;
-    const upThreshold = vh * 0.18; // Top 18%
-    const downThreshold = vh * 0.72; // Bottom zone starts earlier to account for calibrated gaze compression
+    const upThreshold = vh * 0.26;
+    const downThreshold = vh * 0.74;
 
     let detectedDirection = null;
     if (y <= upThreshold) {
@@ -268,21 +266,30 @@
 
   const startContinuousZoneScroll = () => {
     if (zoneScrollRafId) cancelAnimationFrame(zoneScrollRafId);
+    let previous = performance.now();
+    const start = previous;
+    let pendingPixels = 0;
 
     const step = () => {
       if (!isZoneContinuousScrolling || !activeScrollDirection || config.isPaused ||
-          document.hidden || performance.now() - lastInputArrival > 300) {
+          document.hidden || !document.hasFocus() || performance.now() - lastInputArrival > 300) {
         stopZoneScrolling();
         resetDwell();
         return;
       }
 
       const container = findScrollContainer(null, filteredGazeX, filteredGazeY);
-      const speed = config.scrollSpeed || 4.0;
-      const deltaY = activeScrollDirection === 'up' ? -speed : speed;
-
-      executeRealScroll(container, deltaY, false);
-      updateHUD();
+      const now = performance.now();
+      const speedLimit = Math.max(40, Math.min(260, config.scrollPixelsPerSecond || 115));
+      const speed = Math.min(speedLimit, 30+(now-start)*0.065) * Math.min(32,now-previous)/1000;
+      previous = now;
+      pendingPixels += speed;
+      const pixels = Math.floor(pendingPixels);
+      if (pixels) {
+        pendingPixels -= pixels;
+        executeRealScroll(container, activeScrollDirection === 'up' ? -pixels : pixels, false);
+        updateHUD();
+      }
 
       zoneScrollRafId = requestAnimationFrame(step);
     };
@@ -538,7 +545,7 @@
   // 8. ELEMENT SELECTION & DOCK ACTIONS
   // =========================================================================
   const triggerSelection = (element) => {
-    if (!element.isConnected || document.hidden || config.isPaused) return;
+    if (!element.isConnected || document.hidden || !document.hasFocus() || config.isPaused) return;
     playAudioFeedback(587.33, 880);
 
     const dockAction = element.getAttribute('data-eye-action');
@@ -599,8 +606,11 @@
         break;
 
       case 'stop-scroll':
+        settingsRevision++;
         stopZoneScrolling();
-        diagnostics.lastCommandResult = 'Stopped All Scrolling';
+        config.navigationMode = 'manual';
+        if (document.getElementById('eye-mode-label')) document.getElementById('eye-mode-label').textContent = 'Browse';
+        diagnostics.lastCommandResult = 'Scrolling stopped. Browse mode active.';
         diagnostics.lastCommandTime = new Date().toLocaleTimeString();
         break;
 
@@ -630,11 +640,13 @@
         break;
 
       case 'nav-home':
-        window.open('http://localhost:5173', 'EyeControlApp');
-        diagnostics.lastCommandResult = 'Returning to EyeControl';
+        chrome.runtime.sendMessage({type:'RETURN_TO_EYECONTROL'}).then(result => {
+          if (!result?.returned) window.open('http://localhost:5173', 'EyeControlApp');
+        }).catch(()=>window.open('http://localhost:5173', 'EyeControlApp'));
         break;
 
       case 'toggle-pause':
+        settingsRevision++;
         config.isPaused = !config.isPaused;
         const pLabel = document.getElementById('eye-pause-label');
         if (pLabel) pLabel.textContent = config.isPaused ? 'Resume Gaze' : 'Pause Gaze';
@@ -646,13 +658,14 @@
   };
 
   const cycleNavigationMode = () => {
+    settingsRevision++;
     const modes = ['gaze-zone', 'grid', 'manual'];
     const nextIdx = (modes.indexOf(config.navigationMode) + 1) % modes.length;
     config.navigationMode = modes[nextIdx];
 
     const modeBtnLabel = document.getElementById('eye-mode-label');
     if (modeBtnLabel) {
-      modeBtnLabel.textContent = config.navigationMode === 'gaze-zone' ? 'Zone Scroll' : config.navigationMode === 'grid' ? 'Grid Mode' : 'Pointer Only';
+      modeBtnLabel.textContent = config.navigationMode === 'gaze-zone' ? 'Scroll' : config.navigationMode === 'grid' ? 'Grid Mode' : 'Browse';
     }
     diagnostics.lastCommandResult = `Switched Mode: ${config.navigationMode}`;
     updateHUD();
@@ -737,18 +750,22 @@
         <button class="eyecontrol-dock-btn" data-eye-action="scroll-up">▲ Scroll Up</button>
         <button class="eyecontrol-dock-btn" data-eye-action="scroll-down">▼ Scroll Down</button>
         <button class="eyecontrol-dock-btn" data-eye-action="stop-scroll" style="background-color: rgba(220, 38, 38, 0.25); border-color: #DC2626;">⏹ Stop Scroll</button>
-        <button class="eyecontrol-dock-btn" data-eye-action="toggle-mode"><span id="eye-mode-label">Zone Scroll</span></button>
+        <button class="eyecontrol-dock-btn" data-eye-action="toggle-mode"><span id="eye-mode-label">Browse</span></button>
         <button class="eyecontrol-dock-btn" data-eye-action="toggle-debug">Toggle HUD</button>
         <button class="eyecontrol-dock-btn" data-eye-action="nav-back">Back</button>
         ${/(^|\.)youtube\.com$/.test(location.hostname) ? `
           <button class="eyecontrol-dock-btn" data-eye-action="video-play-pause" style="grid-column: span 2;">Play / Pause</button>
           <button class="eyecontrol-dock-btn" data-eye-action="video-volume-down">Volume −</button>
           <button class="eyecontrol-dock-btn" data-eye-action="video-volume-up">Volume +</button>` : ''}
-        <button class="eyecontrol-dock-btn" data-eye-action="nav-home" style="grid-column: span 2;">EyeControl Home</button>
+        <button class="eyecontrol-dock-btn" data-eye-action="nav-home" style="grid-column: span 2;">Return to EyeControl</button>
         <button class="eyecontrol-dock-btn" data-eye-action="toggle-pause" style="grid-column: span 2; font-size: 11px;"><span id="eye-pause-label">Pause Gaze</span></button>
       </div>
     `;
     document.documentElement.appendChild(dockRoot);
+    dockRoot.addEventListener('click', event => {
+      const action = event.target.closest('[data-eye-action]')?.dataset.eyeAction;
+      if (action) executeDockAction(action);
+    });
   };
 
   const updateHUD = () => {
@@ -797,10 +814,7 @@
     // 2. Classify Grid Cell
     updateGridClassification(filteredGazeX, filteredGazeY, now);
 
-    // 3. Update Gaze Zone Scrolling (Upper / Lower zones)
-    updateGazeZoneScrolling(filteredGazeY, now);
-
-    // 4. Target element detection & magnetic snapping
+    // Browse targets and scrolling have separate modes. The dock works in either mode.
     let target = findInteractiveTarget(filteredGazeX, filteredGazeY);
     if (!target && currentTarget?.isConnected) {
       const rect = currentTarget.getBoundingClientRect();
@@ -808,11 +822,23 @@
       if (margin > 0 && filteredGazeX >= rect.left - margin && filteredGazeX <= rect.right + margin &&
           filteredGazeY >= rect.top - margin && filteredGazeY <= rect.bottom + margin) target = currentTarget;
     }
-    if (config.navigationMode === 'grid' && gridLevel !== 2) target = null;
+    const dockTarget = target?.closest('#eyecontrol-dock-root');
+    if (dockTarget) stopZoneScrolling();
+    else {
+      if (config.navigationMode === 'gaze-zone') target = null;
+      if (rawGazeY > innerHeight*.26 && rawGazeY < innerHeight*.74) stopZoneScrolling();
+      else updateGazeZoneScrolling(filteredGazeY, now);
+    }
+    if (config.navigationMode === 'grid' && gridLevel !== 2 && !dockTarget) target = null;
     let displayX = filteredGazeX;
     let displayY = filteredGazeY;
+    if (config.gridAnchor && currentGridCell >= 0) {
+      const rect = config.adaptiveGrid && target?.getBoundingClientRect();
+      displayX = rect ? rect.left+rect.width/2 : ((currentGridCell % config.gridCols)+0.5)*innerWidth/config.gridCols;
+      displayY = rect ? rect.top+rect.height/2 : (Math.floor(currentGridCell/config.gridCols)+0.5)*innerHeight/config.gridRows;
+    }
 
-    if (target && config.magneticSnap && !target.closest('#eyecontrol-dock-root')) {
+    if (!config.gridAnchor && target && config.magneticSnap && !target.closest('#eyecontrol-dock-root')) {
       const rect = target.getBoundingClientRect();
       const centerX = rect.left + rect.width / 2;
       const centerY = rect.top + rect.height / 2;
@@ -832,6 +858,8 @@
   let lastInputArrival = -Infinity;
   let lastStreamTimestamp = 0;
   let lastStreamArrival = 0;
+  let controlSession = null;
+  const returnGesture = globalThis.eyeControlReturnGesture();
   const cancelGazeInteraction = () => {
     stopZoneScrolling();
     resetDwell();
@@ -843,22 +871,65 @@
     }
   };
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) cancelGazeInteraction();
+    if (document.hidden) { returnGesture.reset(); cancelGazeInteraction(); }
   });
+  window.addEventListener('blur', () => { returnGesture.reset(); cancelGazeInteraction(); });
   window.addEventListener('resize', cancelGazeInteraction);
   setInterval(() => {
     if (lastStreamArrival && performance.now() - lastStreamArrival > 300) {
       lastStreamArrival = 0;
+      returnGesture.reset();
       cancelGazeInteraction();
     }
   }, 100);
+  const applySettings = (next) => {
+    settingsRevision++;
+    const previousSize = `${config.gridRows}/${config.gridCols}`;
+    Object.assign(config, next);
+    if (![2, 3, 4].includes(config.gridRows)) config.gridRows = 3;
+    if (![2, 3, 4].includes(config.gridCols)) config.gridCols = 3;
+    returnGesture.reset();
+    cancelGazeInteraction();
+    if (previousSize !== `${config.gridRows}/${config.gridCols}`) rebuildGrid();
+    if (gridRoot) gridRoot.className = config.debugMode ? 'eyecontrol-grid-debug' : '';
+    if (hudRoot) hudRoot.classList.toggle('is-minimized', !config.debugMode);
+    const mode = document.getElementById('eye-mode-label');
+    if (mode) mode.textContent = config.navigationMode === 'gaze-zone' ? 'Scroll' : config.navigationMode === 'grid' ? 'Grid Mode' : 'Browse';
+  };
 
   // Listen for messages from background service worker
   chrome.runtime.onMessage.addListener((message) => {
-    if (message.type === 'GAZE_POINT_UPDATE' && message.payload) {
-      if (document.hidden || config.isPaused ||
-          !globalThis.eyeControlAcceptsGaze(message.payload, Date.now(), lastStreamTimestamp)) {
-        if (message.payload.timestamp !== lastStreamTimestamp) cancelGazeInteraction();
+    if (message.type === 'GAZE_CONTROL_REVOKED') {
+      controlSession = null;
+      returnGesture.reset();
+      cancelGazeInteraction();
+    } else if (message.type === 'GAZE_POINT_UPDATE' && message.payload) {
+      const stamp = message.payload.timestamp;
+      if (document.hidden || !document.hasFocus() || config.isPaused || !Number.isFinite(stamp) ||
+          Math.abs(Date.now()-stamp)>300 || stamp<=lastStreamTimestamp) {
+        if (stamp !== lastStreamTimestamp) {
+          returnGesture.reset();
+          cancelGazeInteraction();
+        }
+        return;
+      }
+      if (controlSession !== message.ownership) {
+        returnGesture.reset();
+        cancelGazeInteraction();
+        controlSession = message.ownership;
+      }
+      const valid = globalThis.eyeControlAcceptsGaze(message.payload, Date.now(), lastStreamTimestamp);
+      lastStreamTimestamp = stamp;
+      const gesture = returnGesture.update(config.returnGesture,
+        message.payload.deliberateClosure === true ? 'closed' : valid ? 'open' : 'invalid', performance.now());
+      if (gesture.returnHome || gesture.suppress || !valid) {
+        lastStreamArrival = performance.now();
+        cancelGazeInteraction();
+        if (gesture.returnHome) executeDockAction('nav-home');
+        else if (gesture.suppress) {
+          diagnostics.lastCommandResult = gesture.count ? `Return gesture ${gesture.count}/5` : 'Eyes closed. Reopen to confirm.';
+          updateHUD();
+        }
         return;
       }
       const { x, y, viewportWidth, viewportHeight, confidence } = message.payload;
@@ -870,25 +941,10 @@
       }
       const arrival = performance.now();
       if (lastStreamArrival && arrival - lastStreamArrival > 300) cancelGazeInteraction();
-      lastStreamTimestamp = message.payload.timestamp;
       lastStreamArrival = arrival;
       handleGazeInput(mappedX, mappedY, confidence);
     } else if (message.type === 'SETTINGS_CHANGED' && message.settings) {
-      const previousSize = `${config.gridRows}/${config.gridCols}`;
-      Object.assign(config, message.settings);
-      if (![2, 3, 4].includes(config.gridRows)) config.gridRows = 3;
-      if (![2, 3, 4].includes(config.gridCols)) config.gridCols = 3;
-      if (previousSize !== `${config.gridRows}/${config.gridCols}`) {
-        cancelGazeInteraction();
-        rebuildGrid();
-      }
-      if (config.isPaused) cancelGazeInteraction();
-      if (gridRoot) {
-        gridRoot.className = config.debugMode ? 'eyecontrol-grid-debug' : '';
-      }
-      if (hudRoot) {
-        hudRoot.classList.toggle('is-minimized', !config.debugMode);
-      }
+      applySettings(message.settings);
     }
   });
 
@@ -905,4 +961,8 @@
   } else {
     document.addEventListener('DOMContentLoaded', buildUI);
   }
+  const initialSettingsRevision = settingsRevision;
+  chrome.runtime.sendMessage({type:'GET_STATUS'}).then(response=>{
+    if (response?.settings && settingsRevision === initialSettingsRevision) applySettings(response.settings);
+  }).catch(()=>{});
 })();

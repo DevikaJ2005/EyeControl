@@ -80,6 +80,10 @@ export class GazeConfidence {
     if (isBlinking) {
       return {
         confidence: 0.05,
+        canConfirmBlink: leftClosed && rightClosed && isCalibrationValidated &&
+          Number.isFinite(headPose.roll) &&
+          Math.abs(headPose.yaw-(neutralPose?.yaw ?? 0)) <= this.thresholds.maxYawDeviationRad &&
+          Math.abs(headPose.pitch-(neutralPose?.pitch ?? 0)) <= this.thresholds.maxPitchDeviationRad,
         isReliable: false,
         reason: 'Blink detected',
         isBlinking: true,

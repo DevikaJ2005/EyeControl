@@ -39,6 +39,8 @@ export const DwellButton: React.FC<DwellButtonProps> = ({
   showCenterRing = false,
 }) => {
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const actionRef = useRef(onClick);
+  actionRef.current = onClick;
   const [progress, setProgress] = useState(0);
   const [isDwelling, setIsDwelling] = useState(false);
   const [isTargeted, setIsTargeted] = useState(false);
@@ -56,10 +58,10 @@ export const DwellButton: React.FC<DwellButtonProps> = ({
       rect: element.getBoundingClientRect(),
       onSelect: () => {
         setIsSelected(true);
-        onClick();
+        actionRef.current();
         setTimeout(() => setIsSelected(false), 300);
       },
-      label: ariaLabel || (typeof children === 'string' ? children : id),
+      label: ariaLabel || id,
       disabled,
       allowInRestMode,
     });
@@ -81,7 +83,7 @@ export const DwellButton: React.FC<DwellButtonProps> = ({
       unregister();
       unsubscribeDwell();
     };
-  }, [id, onClick, disabled, ariaLabel, children, allowInRestMode]);
+  }, [id, disabled, ariaLabel, allowInRestMode]);
 
   // Variant styling classes
   const isHighlighted = isDwelling || isTargeted;
@@ -180,6 +182,7 @@ export const DwellButton: React.FC<DwellButtonProps> = ({
         ...sizeStyle,
         ...style,
       }}
+      data-dwell-state={isSelected ? 'selected' : isDwelling ? 'dwelling' : isTargeted ? 'targeted' : 'idle'}
       className={`dwell-button ${isHighlighted ? 'is-dwelling' : ''} ${className}`}
     >
       {/* Background progress fill line */}
