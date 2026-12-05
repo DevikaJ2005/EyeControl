@@ -134,8 +134,17 @@
     <label class="setting-label">Gaze Navigation Mode:</label>
     <select id="nav-mode-select">
       <option value="gaze-zone" selected>Gaze-Zone Scrolling (Top/Bottom Zones)</option>
-      <option value="grid">Adaptive Grid Mode (3x3 Regions)</option>
+      <option value="grid">Two-stage grid mode</option>
       <option value="manual">Direct Gaze Pointer</option>
+    </select>
+  </div>
+
+  <div class="setting-group">
+    <label for="grid-size-select" class="setting-label">Gaze grid size</label>
+    <select id="grid-size-select">
+      <option value="2">2 × 2</option>
+      <option value="3" selected>3 × 3</option>
+      <option value="4">4 × 4</option>
     </select>
   </div>
 

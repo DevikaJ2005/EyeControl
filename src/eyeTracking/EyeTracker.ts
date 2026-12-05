@@ -30,6 +30,12 @@ export function applyGazeInversion(point: Point2D, invertX: boolean, invertY: bo
   };
 }
 
+// The front-facing camera observes the user's right on the image's left.
+// This conversion is only for geometric input. Trained models output screen coordinates.
+export function cameraOffsetToScreen(offset: Point2D): Point2D {
+  return { x: -offset.x, y: offset.y };
+}
+
 export class EyeTracker {
   private landmarkerService: FaceLandmarkerService;
   private gazeModel: GazeModel;
@@ -173,7 +179,7 @@ export class EyeTracker {
     // 2. Extract eye landmarks and features with timing
     const tFv0 = performance.now();
     const eyeLandmarks = EyeFeatureExtractor.extractEyeLandmarks(landmarks);
-    const featureVector = EyeFeatureExtractor.buildFeatureVector(landmarks, headPose, timestamp);
+    const featureVector = EyeFeatureExtractor.buildFeatureVector(landmarks, headPose, timestamp, eyeLandmarks);
     const featureExtractionMs = Math.round((performance.now() - tFv0) * 10) / 10;
 
     // 3. Update Adaptive Eye-Region Tracker (dual-view pipeline)
@@ -244,13 +250,16 @@ export class EyeTracker {
       // - Looking Screen Left -> moves screen-left (< 0.5)
       // - Looking Screen Top -> moves screen-top (< 0.5)
       // - Looking Screen Bottom -> moves screen-bottom (> 0.5)
-      const rawEyeX = this.applySCurve(centeredIrisX, 3.8);
-      const rawHeadX = this.applySCurve(headPose.yaw, 1.6);
+      const eyeOffset = cameraOffsetToScreen({ x: centeredIrisX, y: centeredIrisY });
+      const landmarkPose = HeadPoseEstimator.estimate(landmarks);
+      const headOffset = cameraOffsetToScreen({ x: landmarkPose.yaw, y: landmarkPose.pitch });
+      const rawEyeX = this.applySCurve(eyeOffset.x, 3.8);
+      const rawHeadX = this.applySCurve(headOffset.x, 1.6);
       const eyeGazeContributionX = this.invertX ? -rawEyeX : rawEyeX;
       const headYawContributionX = this.invertX ? -rawHeadX : rawHeadX;
 
-      const rawEyeY = this.applySCurve(centeredIrisY, 4.2);
-      const rawHeadY = this.applySCurve(headPose.pitch, 1.8);
+      const rawEyeY = this.applySCurve(eyeOffset.y, 4.2);
+      const rawHeadY = this.applySCurve(headOffset.y, 1.8);
       const eyeGazeContributionY = this.invertY ? -rawEyeY : rawEyeY;
       const headPitchContributionY = this.invertY ? -rawHeadY : rawHeadY;
 

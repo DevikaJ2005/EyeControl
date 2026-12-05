@@ -22,7 +22,7 @@ import { EyeDiagnosticData } from '../vision/EyeFeatureExtractor';
 import { DwellButton } from '../components/DwellButton';
 import { CameraPreviewOverlay } from '../components/CameraPreviewOverlay';
 import { DualEyeRegionPreview } from '../components/DualEyeRegionPreview';
-import { CalibrationStorage } from '../storage/CalibrationStorage';
+import { CalibrationStorage, eyeCalibrationContext } from '../storage/CalibrationStorage';
 import {
   RefreshCw,
   CheckCircle,
@@ -101,7 +101,8 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
         setCalibState(state);
         if (state.step === 'completed' && state.result?.passed) {
           setIsCalibratingEye(false);
-          CalibrationStorage.saveEyeCalibration(state.result);
+          void CalibrationStorage.saveEyeCalibration(state.result, eyeCalibrationContext(diagnosticInfo.deviceId))
+            .catch(err => console.warn('Calibration could not be stored:', err));
           onCalibrationComplete();
         } else if (state.step === 'failed') {
           setIsCalibratingEye(false);
@@ -109,7 +110,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
       });
       return unsub;
     }
-  }, [mode, calibrationManager, onCalibrationComplete]);
+  }, [mode, calibrationManager, onCalibrationComplete, diagnosticInfo.deviceId]);
 
   // Keyboard controls for caregiver/tester
   useEffect(() => {
@@ -174,6 +175,8 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
       camera: {
         resolution: `${diagnosticInfo.width}x${diagnosticInfo.height}`,
         fps: diagnosticInfo.actualFps,
+        configuredFrameRate: diagnosticInfo.configuredFrameRate,
+        fpsMeasurement: 'Camera loop callback rate, including time spent processing; sensor frame rate is separate.',
       },
       calibrationResult: calibState.result,
     };
@@ -444,7 +447,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
           </h1>
           <p style={{ fontSize: 'var(--font-size-base)', color: 'var(--text-secondary)', margin: 0 }}>
             {mode === 'eye'
-              ? 'We will set your central baseline, calibrate 9 points across your screen, and independently test accuracy on 5 validation targets.'
+              ? `We will set your central baseline, calibrate ${calibMethod === '17-point' ? 17 : 9} points, and test separately on ${calibMethod === '17-point' ? 4 : 5} validation targets.`
               : 'We will record your comfortable resting head posture as neutral center.'}
           </p>
         </div>
@@ -554,7 +557,8 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 </div>
                 {calibState.result && (
                   <div style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
-                    Model: {calibState.result.modelType || 'Ridge'} | LOOCV Score: {calibState.result.cvScore || 'N/A'}
+                    X model {calibState.result.modelType || 'Ridge'} · Joint baseline CV {calibState.result.cvScore ?? 'N/A'}
+                    {calibState.result.verticalModel && ` · Y model ${calibState.result.verticalModel.kind}, λ=${calibState.result.verticalModel.lambda}`}
                   </div>
                 )}
               </div>
@@ -573,13 +577,16 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 }}
               >
                 <h3 style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-                  Independent Held-Out Validation Report (5 Targets)
+                  Independent Validation ({calibState.result.calibrationMethod === '17-point' ? 4 : 5} Targets)
                 </h3>
+                <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+                  A validation target counts as a hit if its average gaze prediction is within 18% of the shorter viewport dimension.
+                </p>
 
                 {/* Metric Summary Cards */}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '12px' }}>
                   <div style={{ backgroundColor: 'var(--surface)', padding: '12px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)' }}>
-                    <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Accuracy</div>
+                    <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Validation targets hit</div>
                     <div style={{ fontSize: '1.4rem', fontWeight: 700, color: calibState.result.passed ? '#42685A' : '#A75B51' }}>
                       {calibState.result.overallAccuracyPercentage}%
                     </div>

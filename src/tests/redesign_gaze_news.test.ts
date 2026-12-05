@@ -124,6 +124,20 @@ describe('Redesign, Gaze Jitter & News System', () => {
       }
     });
 
+    it('hands off the active region when gaze enters the adjacent target directly', () => {
+      for (const [id, left] of [['first', 100], ['second', 205]] as const) {
+        const rect = { left, right: left+100, top: 100, bottom: 150, width: 100, height: 50 } as DOMRect;
+        selectionManager.registerTarget({
+          id, rect, element: { getBoundingClientRect: () => rect } as HTMLElement, onSelect: () => {}, label: id,
+        });
+      }
+      selectionManager.update({ x: 160, y: 125 }, mockConfidence);
+      selectionManager.update({ x: 202, y: 125 }, mockConfidence);
+      expect(selectionManager.getActiveHoveredTarget()?.id).toBe('first');
+      selectionManager.update({ x: 211, y: 125 }, mockConfidence);
+      expect(selectionManager.getActiveHoveredTarget()?.id).toBe('second');
+    });
+
     it('enforces hysteresis: keeps target active across wider exit boundary', () => {
       selectionManager.registerTarget({
         id: 'hysteresis-button',

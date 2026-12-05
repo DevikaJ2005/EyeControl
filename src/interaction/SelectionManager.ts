@@ -268,7 +268,7 @@ export class SelectionManager {
     const dist = Math.sqrt(dx * dx + dy * dy);
 
     if (dist < this.magneticSnapRadiusPx) {
-      const snapFactor = Math.min(0.85, 0.40 + (1.0 - Math.min(1.0, dist / this.magneticSnapRadiusPx)) * 0.45);
+      const snapFactor = Math.min(12 / Math.max(1, dist), 0.35 * (1 - dist / this.magneticSnapRadiusPx));
       this.currentSnappedPoint = {
         x: rawPoint.x + dx * snapFactor,
         y: rawPoint.y + dy * snapFactor,
@@ -306,6 +306,7 @@ export class SelectionManager {
    * Selects the nearest interactive button within enterTolerancePx (and retains it up to exitTolerancePx).
    */
   private findHoveredTargetWithProximity(point: Point2D): string | null {
+    let retainedId: string | null = null;
     // If still comfortably near the active target, retain it (hysteresis)
     if (this.lastHoveredTargetId) {
       const current = this.targets.get(this.lastHoveredTargetId);
@@ -316,7 +317,7 @@ export class SelectionManager {
           const dy = Math.max(rect.top - point.y, 0, point.y - rect.bottom);
           const edgeDist = Math.sqrt(dx * dx + dy * dy);
           if (edgeDist <= this.exitTolerancePx) {
-            return this.lastHoveredTargetId;
+            retainedId = this.lastHoveredTargetId;
           }
         }
       }
@@ -337,11 +338,13 @@ export class SelectionManager {
         const dy = Math.max(rect.top - point.y, 0, point.y - rect.bottom);
         const edgeDist = Math.sqrt(dx * dx + dy * dy);
 
-        if (edgeDist <= MAX_EDGE_DISTANCE) {
+        if (edgeDist === 0 && id === retainedId) return id;
+        if (edgeDist <= MAX_EDGE_DISTANCE && (!retainedId || edgeDist === 0)) {
           const cx = rect.left + rect.width / 2;
           const cy = rect.top + rect.height / 2;
           const centerDist = Math.sqrt((point.x - cx) ** 2 + (point.y - cy) ** 2);
-          const score = edgeDist * 2.0 + centerDist * 0.5;
+          const score = edgeDist === 0 ? centerDist / Math.max(1, Math.hypot(rect.width, rect.height))
+            : 1 + edgeDist;
 
           if (score < closestScore) {
             closestScore = score;
@@ -351,7 +354,7 @@ export class SelectionManager {
       }
     }
 
-    return closestId;
+    return closestId ?? retainedId;
   }
 
   private handleTargetSelected(targetId: string): void {

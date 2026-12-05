@@ -15,7 +15,7 @@ import { CalibrationManager } from './calibration/CalibrationManager';
 import { SelectionManager } from './interaction/SelectionManager';
 import { TrackingStateManager } from './interaction/TrackingStateManager';
 import { AccessibilityManager, DEFAULT_SETTINGS } from './accessibility/AccessibilitySettings';
-import { CalibrationStorage } from './storage/CalibrationStorage';
+import { CalibrationStorage, eyeCalibrationContext, eyeCalibrationKey } from './storage/CalibrationStorage';
 import { HeadPoseEstimator } from './vision/HeadPoseEstimator';
 import { EyeFeatureExtractor, EyeDiagnosticData } from './vision/EyeFeatureExtractor';
 import {
@@ -123,6 +123,25 @@ export const App: React.FC = () => {
     calibrationManagerRef.current = calibrationManager;
 
     const selectionManager = SelectionManager.getInstance();
+    let profileKey = '';
+    let disposed = false;
+    const fitInProgress = () => ['baseline','calibrating','fitting','validating'].includes(calibrationManager.getState().step);
+    const restoreEyeProfile = async (cameraId: string) => {
+      if (fitInProgress()) return;
+      const context = eyeCalibrationContext(cameraId);
+      const key = eyeCalibrationKey(context);
+      if (profileKey === key) return;
+      profileKey = key;
+      gazeModel.invalidateCalibration();
+      selectionManager.cancel();
+      setCalibrationResult(null);
+      TrackingStateManager.getInstance().setHasCalibratedEye(false);
+      const saved = await CalibrationStorage.loadEyeCalibration(context);
+      if (disposed || profileKey !== key || fitInProgress() || !saved?.passed || !gazeModel.deserialize(saved)) return;
+      eyeTracker.setCentralBaseline(saved.centralBaseline);
+      setCalibrationResult(saved);
+      TrackingStateManager.getInstance().setHasCalibratedEye(true);
+    };
 
     // 2. Camera Manager with frame dispatch
     const cameraManager = new CameraManager({
@@ -218,6 +237,8 @@ export const App: React.FC = () => {
                   pred.filteredY,
                   pred.confidence.confidence
                 );
+              } else {
+                ExtensionBridge.getInstance().sendGazePoint(0, 0, 0);
               }
             }
           }
@@ -255,18 +276,25 @@ export const App: React.FC = () => {
                 pred.filteredY,
                 pred.confidence.confidence
               );
+            } else {
+              ExtensionBridge.getInstance().sendGazePoint(0, 0, 0);
             }
           }
         }
       },
       onStatusChange: (info) => {
         setDiagnosticInfo({ ...info });
+        if (cameraManagerRef.current?.getIsRunning()) void restoreEyeProfile(info.deviceId);
       },
       onError: (err) => {
         console.error('Camera error:', err);
       },
     });
     cameraManagerRef.current = cameraManager;
+    const onResize = () => {
+      if (cameraManager.getIsRunning()) void restoreEyeProfile(cameraManager.getDiagnosticInfo().deviceId);
+    };
+    window.addEventListener('resize', onResize);
 
     // 3. Load saved settings & calibration from IndexedDB
     AccessibilityManager.getInstance().initialize().then((loadedSettings) => {
@@ -283,19 +311,6 @@ export const App: React.FC = () => {
 
       // Initialize FaceLandmarker
       FaceLandmarkerService.getInstance().initialize();
-
-      // Load saved eye calibration
-      CalibrationStorage.loadEyeCalibration().then((savedCalib) => {
-        if (savedCalib && savedCalib.passed) {
-          if (gazeModel.deserialize(savedCalib)) {
-            setCalibrationResult(savedCalib);
-            TrackingStateManager.getInstance().setHasCalibratedEye(true);
-          } else {
-            setCalibrationResult(null);
-            TrackingStateManager.getInstance().setHasCalibratedEye(false);
-          }
-        }
-      });
 
       // Load saved head neutral
       CalibrationStorage.loadHeadNeutral().then((savedHead) => {
@@ -338,6 +353,8 @@ export const App: React.FC = () => {
     window.addEventListener('keydown', handleGlobalEmergencyKey);
 
     return () => {
+      disposed = true;
+      window.removeEventListener('resize', onResize);
       window.removeEventListener('keydown', handleGlobalEmergencyKey);
       cameraManager.stopCamera();
     };

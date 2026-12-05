@@ -11,6 +11,30 @@ const DB_VERSION = 1;
 const STORE_CALIBRATION = 'calibration';
 const STORE_SETTINGS = 'settings';
 
+export interface EyeCalibrationContext {
+  cameraId: string;
+  screenWidth: number;
+  screenHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  devicePixelRatio: number;
+}
+
+export function eyeCalibrationContext(cameraId: string): EyeCalibrationContext {
+  return { cameraId, screenWidth: window.screen.width, screenHeight: window.screen.height,
+    viewportWidth: window.innerWidth, viewportHeight: window.innerHeight, devicePixelRatio: window.devicePixelRatio };
+}
+
+export function eyeCalibrationKey(c: EyeCalibrationContext) {
+  return 'eye_profile:' + JSON.stringify([c.cameraId,c.screenWidth,c.screenHeight,c.viewportWidth,c.viewportHeight,c.devicePixelRatio]);
+}
+
+export interface EyeCalibrationRecord {
+  context: EyeCalibrationContext;
+  model: 'personalized-ridge';
+  result: CalibrationResult;
+}
+
 export class CalibrationStorage {
   private static dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -39,33 +63,75 @@ export class CalibrationStorage {
   /**
    * Save eye calibration result
    */
-  public static async saveEyeCalibration(result: CalibrationResult): Promise<void> {
+  public static async saveEyeCalibration(result: CalibrationResult, context?: EyeCalibrationContext): Promise<void> {
     const db = await this.getDB();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_CALIBRATION, 'readwrite');
       const store = tx.objectStore(STORE_CALIBRATION);
-      const req = store.put(result, 'eye_calibration_latest');
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
+      store.put(result, 'eye_calibration_latest');
+      if (context?.cameraId) {
+        const key = eyeCalibrationKey(context);
+        const record: EyeCalibrationRecord = { context, model:'personalized-ridge', result };
+        store.put(record,key);
+        store.put(record,`eye_history:${result.calibratedAt}:${key}`);
+        store.put(key,'eye_calibration_latest_profile');
+      } else {
+        store.delete('eye_calibration_latest_profile');
+      }
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
     });
   }
 
   /**
    * Load eye calibration result
    */
-  public static async loadEyeCalibration(): Promise<CalibrationResult | null> {
+  public static async loadEyeCalibration(context?: EyeCalibrationContext): Promise<CalibrationResult | null> {
     try {
       const db = await this.getDB();
-      return new Promise((resolve, reject) => {
+      return await new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_CALIBRATION, 'readonly');
         const store = tx.objectStore(STORE_CALIBRATION);
+        if (context?.cameraId) {
+          const profile = store.get(eyeCalibrationKey(context));
+          profile.onsuccess = () => {
+            if (profile.result) { resolve((profile.result as EyeCalibrationRecord).result); return; }
+            const scoped = store.get('eye_calibration_latest_profile');
+            scoped.onsuccess = () => {
+              if (scoped.result) { resolve(null); return; }
+              const legacy = store.get('eye_calibration_latest');
+              legacy.onsuccess = () => {
+                const result = legacy.result as CalibrationResult | undefined;
+                resolve(result?.screenResolution?.width === context.viewportWidth &&
+                        result?.screenResolution?.height === context.viewportHeight ? result : null);
+              };
+            };
+          };
+          tx.onabort = () => reject(tx.error);
+          return;
+        }
         const req = store.get('eye_calibration_latest');
-        req.onsuccess = () => resolve(req.result || null);
+        req.onsuccess = () => {
+          const result = req.result as CalibrationResult | undefined;
+          const compatible = !context || (result?.screenResolution?.width === context.viewportWidth &&
+            result?.screenResolution?.height === context.viewportHeight);
+          resolve(compatible ? result ?? null : null);
+        };
         req.onerror = () => reject(req.error);
       });
     } catch {
       return null;
     }
+  }
+
+  public static async loadEyeCalibrationHistory(): Promise<EyeCalibrationRecord[]> {
+    const db = await this.getDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_CALIBRATION, 'readonly');
+      const request = tx.objectStore(STORE_CALIBRATION).getAll(IDBKeyRange.bound('eye_history:', 'eye_history;'));
+      request.onsuccess = () => resolve((request.result as EyeCalibrationRecord[]).reverse());
+      request.onerror = () => reject(request.error);
+    });
   }
 
   /**

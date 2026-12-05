@@ -103,6 +103,7 @@ export class CameraManager {
         width: settings.width || this.videoElement.videoWidth || 640,
         height: settings.height || this.videoElement.videoHeight || 480,
         actualFps: 0,
+        configuredFrameRate: settings.frameRate,
         trackingLost: false,
       };
 

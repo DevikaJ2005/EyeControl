@@ -95,7 +95,7 @@ export class ExtensionBridge {
    * Broadcasts via postMessage and BroadcastChannel for automatic zero-config bridging,
    * as well as direct chrome.runtime.sendMessage if extensionId is configured.
    */
-  public sendGazePoint(x: number, y: number, confidence: any): void {
+  public sendGazePoint(x: number, y: number, confidence: number): void {
     const now = performance.now();
     if (now - this.lastStreamTime < 30) return; // ~33 FPS throttle
     this.lastStreamTime = now;
@@ -103,13 +103,15 @@ export class ExtensionBridge {
     const payload = {
       x,
       y,
-      confidence: typeof confidence === 'number' ? confidence : 1.0,
+      confidence: Number.isFinite(confidence) ? confidence : 0,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
       timestamp: Date.now(),
     };
 
     // 1. PostMessage auto-bridge (bridge_injector.js receives this on localhost)
     if (typeof window !== 'undefined') {
-      window.postMessage({ type: 'EYECONTROL_GAZE_STREAM', payload }, '*');
+      window.postMessage({ type: 'EYECONTROL_GAZE_STREAM', payload }, window.location.origin);
     }
 
     // 2. BroadcastChannel

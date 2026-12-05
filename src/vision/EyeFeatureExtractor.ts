@@ -163,9 +163,9 @@ export class EyeFeatureExtractor {
   public static buildFeatureVector(
     landmarks: NormalizedLandmark[],
     headPose: HeadPose,
-    timestamp: number = Date.now()
+    timestamp: number = Date.now(),
+    eyes = this.extractEyeLandmarks(landmarks)
   ): EyeFeatureVector | null {
-    const eyes = this.extractEyeLandmarks(landmarks);
     if (!eyes || !eyes.hasReliableIrisGeometry) return null;
 
     const faceTop = landmarks[this.FACE_TOP];

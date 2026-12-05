@@ -104,6 +104,7 @@ export interface CameraDiagnosticInfo {
   width: number;
   height: number;
   actualFps: number;
+  configuredFrameRate?: number;
   faceDetected: boolean;
   eyeRegionsClear: boolean;
   trackingLost: boolean;
@@ -239,6 +240,14 @@ export interface CalibrationResult {
   stdFeatures: number[];
   centralBaseline: CentralBaselineData | null;
   modelDegree?: number;
+  verticalModel?: {
+    kind: 'legacy' | 'binocular' | 'eye-width' | 'left' | 'right';
+    degree: number;
+    lambda: number;
+    mean: number[];
+    std: number[];
+    cvError?: number;
+  };
   featureVersion: number;
   r2X: number;
   r2Y: number;

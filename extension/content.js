@@ -51,7 +51,7 @@
   // Low-Pass OneEuroFilter State for content script jitter absorption
   let prevFilteredX = window.innerWidth / 2;
   let prevFilteredY = window.innerHeight / 2;
-  let prevTimestamp = performance.now();
+  let prevTimestamp = 0;
   const FIXATION_DEADBAND_PX = 3.5;
 
   // Dwell Engine State
@@ -124,6 +124,12 @@
   // 3. JITTER FILTERING & ONE-EURO EQUIVALENT SMOOTHING
   // =========================================================================
   const filterGazePoint = (rawX, rawY, timestamp) => {
+    if (prevTimestamp === 0) {
+      prevTimestamp = timestamp;
+      prevFilteredX = rawX;
+      prevFilteredY = rawY;
+      return { x: rawX, y: rawY };
+    }
     const dt = Math.max(0.001, (timestamp - prevTimestamp) / 1000);
     prevTimestamp = timestamp;
 
@@ -264,7 +270,12 @@
     if (zoneScrollRafId) cancelAnimationFrame(zoneScrollRafId);
 
     const step = () => {
-      if (!isZoneContinuousScrolling || !activeScrollDirection || config.isPaused) return;
+      if (!isZoneContinuousScrolling || !activeScrollDirection || config.isPaused ||
+          document.hidden || performance.now() - lastInputArrival > 300) {
+        stopZoneScrolling();
+        resetDwell();
+        return;
+      }
 
       const container = findScrollContainer(null, filteredGazeX, filteredGazeY);
       const speed = config.scrollSpeed || 4.0;
@@ -305,13 +316,21 @@
     const colWidth = vw / cols;
     const rowHeight = vh / rows;
 
-    const colIndex = Math.min(cols - 1, Math.max(0, Math.floor(x / colWidth)));
-    const rowIndex = Math.min(rows - 1, Math.max(0, Math.floor(y / rowHeight)));
+    let colIndex = Math.min(cols - 1, Math.max(0, Math.floor(x / colWidth)));
+    let rowIndex = Math.min(rows - 1, Math.max(0, Math.floor(y / rowHeight)));
+    if (currentGridCell >= 0) {
+      const oldCol = currentGridCell % cols;
+      const oldRow = Math.floor(currentGridCell / cols);
+      const margin = Math.min(16, colWidth * 0.08, rowHeight * 0.08);
+      if (x >= oldCol * colWidth - margin && x < (oldCol + 1) * colWidth + margin &&
+          y >= oldRow * rowHeight - margin && y < (oldRow + 1) * rowHeight + margin) {
+        colIndex = oldCol;
+        rowIndex = oldRow;
+      }
+    }
     const cellIdx = rowIndex * cols + colIndex;
 
-    const cellNames = ['Top-Left', 'Top-Center', 'Top-Right', 'Mid-Left', 'Center', 'Mid-Right', 'Bottom-Left', 'Bottom-Center', 'Bottom-Right'];
-    const cellLabel = cellNames[cellIdx] || `Cell ${cellIdx + 1}`;
-    diagnostics.activeCellLabel = `Cell ${cellIdx + 1} (${cellLabel})`;
+    diagnostics.activeCellLabel = `Row ${rowIndex + 1}, column ${colIndex + 1}`;
 
     if (cellIdx !== currentGridCell) {
       // Gaze moved to different cell
@@ -366,6 +385,23 @@
     }
   };
 
+  const rebuildGrid = () => {
+    if (!gridRoot) return;
+    gridRoot.style.gridTemplateColumns = `repeat(${config.gridCols}, 1fr)`;
+    gridRoot.style.gridTemplateRows = `repeat(${config.gridRows}, 1fr)`;
+    gridRoot.replaceChildren();
+    for (let index = 0; index < config.gridRows * config.gridCols; index++) {
+      const cell = document.createElement('div');
+      cell.className = 'eyecontrol-grid-cell';
+      cell.dataset.cell = String(index);
+      const badge = document.createElement('span');
+      badge.className = 'eyecontrol-cell-badge';
+      badge.textContent = String(index + 1);
+      cell.appendChild(badge);
+      gridRoot.appendChild(cell);
+    }
+  };
+
   // =========================================================================
   // 7. INTERACTIVE ELEMENT DETECTION & ADAPTIVE DWELL (PART 6)
   // =========================================================================
@@ -384,11 +420,13 @@
       if (el.closest('#eyecontrol-dock-root') || el.closest('#eyecontrol-diagnostics-hud')) continue;
 
       // YouTube Specific Targets
-      const ytCard = el.closest('ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, a#thumbnail, a#video-title');
-      if (ytCard) return ytCard;
-
+      const ytLink = el.closest('a#thumbnail[href], a#video-title[href], a#video-title-link[href]');
+      if (ytLink) return ytLink;
       const ytBtn = el.closest('button, yt-icon-button, [role="button"], #play-button, .ytp-play-button');
       if (ytBtn) return ytBtn;
+      const ytCard = el.closest('ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer');
+      const cardLink = ytCard?.querySelector('a#video-title[href], a#video-title-link[href], a#thumbnail[href]');
+      if (cardLink) return cardLink;
 
       // News & General Web Targets
       const link = el.closest('a[href]');
@@ -406,7 +444,7 @@
 
   const updateDwell = (hoveredEl, now) => {
     if (config.isPaused || isZoneContinuousScrolling) {
-      updateCursorRing(0);
+      resetDwell();
       return;
     }
 
@@ -440,7 +478,9 @@
       if (lockedTarget === hoveredEl) return; // Keep locked
 
       if (isDuringGracePeriod) {
-        const elapsedSoFar = savedProgress * config.dwellTimeMs;
+        const secondsBeyondGrace = Math.max(0, now - lastLeaveTime - config.gracePeriodMs) / 1000;
+        const retained = Math.max(0, savedProgress - secondsBeyondGrace * config.decayRatePerSec);
+        const elapsedSoFar = retained * config.dwellTimeMs;
         dwellStartTime = now - elapsedSoFar;
         isDuringGracePeriod = false;
         lastLeaveTime = 0;
@@ -498,25 +538,12 @@
   // 8. ELEMENT SELECTION & DOCK ACTIONS
   // =========================================================================
   const triggerSelection = (element) => {
+    if (!element.isConnected || document.hidden || config.isPaused) return;
     playAudioFeedback(587.33, 880);
 
     const dockAction = element.getAttribute('data-eye-action');
     if (dockAction) {
       executeDockAction(dockAction);
-      return;
-    }
-
-    // YouTube Player Toggle
-    const ytVideo = document.querySelector('video.html5-main-video');
-    if (element.closest('.html5-video-player') && ytVideo) {
-      if (ytVideo.paused) {
-        ytVideo.play();
-        diagnostics.lastCommandResult = 'YouTube: Played Video';
-      } else {
-        ytVideo.pause();
-        diagnostics.lastCommandResult = 'YouTube: Paused Video';
-      }
-      updateHUD();
       return;
     }
 
@@ -536,6 +563,33 @@
     const container = findScrollContainer(null, filteredGazeX, filteredGazeY);
 
     switch (action) {
+      case 'video-play-pause':
+      case 'video-volume-down':
+      case 'video-volume-up': {
+        const video = document.querySelector('#movie_player video.html5-main-video');
+        if (!(video instanceof HTMLVideoElement)) {
+          diagnostics.lastCommandResult = 'Open a YouTube video first';
+        } else if (action === 'video-play-pause') {
+          if (video.paused) {
+            video.play().then(() => {
+              diagnostics.lastCommandResult = 'Video playing';
+              updateHUD();
+            }, () => {
+              diagnostics.lastCommandResult = 'Browser blocked playback. Use the player play button.';
+              updateHUD();
+            });
+          } else {
+            video.pause();
+            diagnostics.lastCommandResult = 'Video paused';
+          }
+        } else {
+          const delta = action === 'video-volume-up' ? 0.1 : -0.1;
+          video.volume = Math.min(1, Math.max(0, video.volume + delta));
+          if (action === 'video-volume-up' && video.volume > 0) video.muted = false;
+          diagnostics.lastCommandResult = `Video volume: ${Math.round(video.volume * 100)}%`;
+        }
+        break;
+      }
       case 'scroll-up':
         executeRealScroll(container, -380, true);
         break;
@@ -629,17 +683,7 @@
     // 2. Adaptive Grid
     gridRoot = document.createElement('div');
     gridRoot.id = 'eyecontrol-grid-root';
-    gridRoot.style.gridTemplateColumns = `repeat(${config.gridCols}, 1fr)`;
-    gridRoot.style.gridTemplateRows = `repeat(${config.gridRows}, 1fr)`;
-
-    const totalCells = config.gridCols * config.gridRows;
-    for (let i = 0; i < totalCells; i++) {
-      const cell = document.createElement('div');
-      cell.className = 'eyecontrol-grid-cell';
-      cell.setAttribute('data-cell', String(i));
-      cell.innerHTML = `<span class="eyecontrol-cell-badge">${i + 1}</span>`;
-      gridRoot.appendChild(cell);
-    }
+    rebuildGrid();
     document.documentElement.appendChild(gridRoot);
 
     // 3. Scrolling Zones
@@ -696,6 +740,10 @@
         <button class="eyecontrol-dock-btn" data-eye-action="toggle-mode"><span id="eye-mode-label">Zone Scroll</span></button>
         <button class="eyecontrol-dock-btn" data-eye-action="toggle-debug">Toggle HUD</button>
         <button class="eyecontrol-dock-btn" data-eye-action="nav-back">Back</button>
+        ${/(^|\.)youtube\.com$/.test(location.hostname) ? `
+          <button class="eyecontrol-dock-btn" data-eye-action="video-play-pause" style="grid-column: span 2;">Play / Pause</button>
+          <button class="eyecontrol-dock-btn" data-eye-action="video-volume-down">Volume −</button>
+          <button class="eyecontrol-dock-btn" data-eye-action="video-volume-up">Volume +</button>` : ''}
         <button class="eyecontrol-dock-btn" data-eye-action="nav-home" style="grid-column: span 2;">EyeControl Home</button>
         <button class="eyecontrol-dock-btn" data-eye-action="toggle-pause" style="grid-column: span 2; font-size: 11px;"><span id="eye-pause-label">Pause Gaze</span></button>
       </div>
@@ -727,6 +775,7 @@
   // =========================================================================
   const handleGazeInput = (x, y, confidence = { isReliable: true }) => {
     const now = performance.now();
+    lastInputArrival = now;
     frameCounter++;
 
     if (now - lastHzUpdateTime >= 1000) {
@@ -752,7 +801,14 @@
     updateGazeZoneScrolling(filteredGazeY, now);
 
     // 4. Target element detection & magnetic snapping
-    const target = findInteractiveTarget(filteredGazeX, filteredGazeY);
+    let target = findInteractiveTarget(filteredGazeX, filteredGazeY);
+    if (!target && currentTarget?.isConnected) {
+      const rect = currentTarget.getBoundingClientRect();
+      const margin = Math.min(10, rect.height * 0.25, rect.width * 0.15);
+      if (margin > 0 && filteredGazeX >= rect.left - margin && filteredGazeX <= rect.right + margin &&
+          filteredGazeY >= rect.top - margin && filteredGazeY <= rect.bottom + margin) target = currentTarget;
+    }
+    if (config.navigationMode === 'grid' && gridLevel !== 2) target = null;
     let displayX = filteredGazeX;
     let displayY = filteredGazeY;
 
@@ -773,12 +829,60 @@
     updateHUD();
   };
 
+  let lastInputArrival = -Infinity;
+  let lastStreamTimestamp = 0;
+  let lastStreamArrival = 0;
+  const cancelGazeInteraction = () => {
+    stopZoneScrolling();
+    resetDwell();
+    prevTimestamp = 0;
+    if (currentGridCell >= 0) {
+      gridRoot?.querySelector(`.eyecontrol-grid-cell[data-cell="${currentGridCell}"]`)?.classList.remove('is-active-cell');
+      currentGridCell = -1;
+      resetSubGrid();
+    }
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) cancelGazeInteraction();
+  });
+  window.addEventListener('resize', cancelGazeInteraction);
+  setInterval(() => {
+    if (lastStreamArrival && performance.now() - lastStreamArrival > 300) {
+      lastStreamArrival = 0;
+      cancelGazeInteraction();
+    }
+  }, 100);
+
   // Listen for messages from background service worker
   chrome.runtime.onMessage.addListener((message) => {
     if (message.type === 'GAZE_POINT_UPDATE' && message.payload) {
-      handleGazeInput(message.payload.x, message.payload.y, message.payload.confidence);
+      if (document.hidden || config.isPaused ||
+          !globalThis.eyeControlAcceptsGaze(message.payload, Date.now(), lastStreamTimestamp)) {
+        if (message.payload.timestamp !== lastStreamTimestamp) cancelGazeInteraction();
+        return;
+      }
+      const { x, y, viewportWidth, viewportHeight, confidence } = message.payload;
+      const mappedX = Number.isFinite(viewportWidth) && viewportWidth > 0 ? x * window.innerWidth / viewportWidth : x;
+      const mappedY = Number.isFinite(viewportHeight) && viewportHeight > 0 ? y * window.innerHeight / viewportHeight : y;
+      if (!(mappedX >= 0 && mappedX < window.innerWidth && mappedY >= 0 && mappedY < window.innerHeight)) {
+        cancelGazeInteraction();
+        return;
+      }
+      const arrival = performance.now();
+      if (lastStreamArrival && arrival - lastStreamArrival > 300) cancelGazeInteraction();
+      lastStreamTimestamp = message.payload.timestamp;
+      lastStreamArrival = arrival;
+      handleGazeInput(mappedX, mappedY, confidence);
     } else if (message.type === 'SETTINGS_CHANGED' && message.settings) {
+      const previousSize = `${config.gridRows}/${config.gridCols}`;
       Object.assign(config, message.settings);
+      if (![2, 3, 4].includes(config.gridRows)) config.gridRows = 3;
+      if (![2, 3, 4].includes(config.gridCols)) config.gridCols = 3;
+      if (previousSize !== `${config.gridRows}/${config.gridCols}`) {
+        cancelGazeInteraction();
+        rebuildGrid();
+      }
+      if (config.isPaused) cancelGazeInteraction();
       if (gridRoot) {
         gridRoot.className = config.debugMode ? 'eyecontrol-grid-debug' : '';
       }
@@ -790,7 +894,9 @@
 
   // Direct mouse fallback for local debugging without camera
   window.addEventListener('mousemove', (e) => {
-    handleGazeInput(e.clientX, e.clientY, { isReliable: true });
+    if (config.debugMode && !config.isPaused && !lastStreamArrival) {
+      handleGazeInput(e.clientX, e.clientY, { isReliable: true });
+    }
   });
 
   // Initialize UI

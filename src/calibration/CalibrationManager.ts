@@ -52,7 +52,6 @@ export class CalibrationManager {
   private trainTargets: CalibrationTarget[] = [];
   private validationTargets: CalibrationTarget[] = [];
 
-  private baselineSamples: EyeFeatureVector[] = [];
   private centralBaseline: CentralBaselineData | null = null;
 
   private allTrainSamples: CalibrationSample[] = [];
@@ -134,7 +133,6 @@ export class CalibrationManager {
 
     this.allTrainSamples = [];
     this.allValSamples = [];
-    this.baselineSamples = [];
     this.centralBaseline = null;
     this.result = null;
     this.isPaused = false;
@@ -173,10 +171,6 @@ export class CalibrationManager {
     this.screenHeight = screenHeight;
 
     if (this.step === 'baseline') {
-      // Accumulate raw frames for central baseline estimation only when stable
-      if (isEyeRegionStable) {
-        this.baselineSamples.push(features);
-      }
       const isDone = this.collector.addSample(features, isEyeRegionStable);
 
       if (isDone) {
@@ -200,8 +194,7 @@ export class CalibrationManager {
           this.statusMessage = `Target ${this.currentTargetIndex + 1} of ${this.trainTargets.length}: Look at the circle`;
           this.collector.startTarget(nextTarget, 20, 1000);
         } else {
-          // All 9 training targets collected! Proceed to model fitting & LOOCV
-          this.fitModelAndStartValidation();
+          this.startValidation();
         }
       }
       this.notify();
@@ -230,18 +223,19 @@ export class CalibrationManager {
   }
 
   private finishCentralBaseline(): void {
-    if (this.baselineSamples.length === 0) return;
+    const baselineSamples = this.collector.getCollectedSamples().map(sample => sample.rawFeatureVector);
+    if (baselineSamples.length === 0) return;
 
     // Calculate median neutral head pose and iris positions
-    const yaws = this.baselineSamples.map(s => s.headYaw).sort((a, b) => a - b);
-    const pitches = this.baselineSamples.map(s => s.headPitch).sort((a, b) => a - b);
-    const rolls = this.baselineSamples.map(s => s.headRoll).sort((a, b) => a - b);
-    const leftIrisXs = this.baselineSamples.map(s => s.leftIrisX).sort((a, b) => a - b);
-    const leftIrisYs = this.baselineSamples.map(s => s.leftIrisY).sort((a, b) => a - b);
-    const rightIrisXs = this.baselineSamples.map(s => s.rightIrisX).sort((a, b) => a - b);
-    const rightIrisYs = this.baselineSamples.map(s => s.rightIrisY).sort((a, b) => a - b);
+    const yaws = baselineSamples.map(s => s.headYaw).sort((a, b) => a - b);
+    const pitches = baselineSamples.map(s => s.headPitch).sort((a, b) => a - b);
+    const rolls = baselineSamples.map(s => s.headRoll).sort((a, b) => a - b);
+    const leftIrisXs = baselineSamples.map(s => s.leftIrisX).sort((a, b) => a - b);
+    const leftIrisYs = baselineSamples.map(s => s.leftIrisY).sort((a, b) => a - b);
+    const rightIrisXs = baselineSamples.map(s => s.rightIrisX).sort((a, b) => a - b);
+    const rightIrisYs = baselineSamples.map(s => s.rightIrisY).sort((a, b) => a - b);
 
-    const mid = Math.floor(this.baselineSamples.length / 2);
+    const mid = Math.floor(baselineSamples.length / 2);
 
     this.centralBaseline = {
       neutralYaw: yaws[mid],
@@ -262,35 +256,22 @@ export class CalibrationManager {
     this.collector.startTarget(this.trainTargets[0], 20, 1000);
   }
 
-  private fitModelAndStartValidation(): void {
-    this.step = 'fitting';
-    this.statusMessage = 'Computing best gaze model using Cross-Validation...';
-    this.notify();
-
-    // Fit model on training samples
-    try {
-      this.gazeModel.train(
-        this.allTrainSamples,
-        [], // Empty validation targets during initial fitting
-        this.screenWidth,
-        this.screenHeight,
-        this.method
-      );
-
-      // Transition to Step E: Independent 5-Point Validation
-      this.step = 'validating';
-      this.currentTargetIndex = 0;
-      this.statusMessage = 'Step 3/3: Independent Validation. Look at each validation target.';
-      this.collector.startTarget(this.validationTargets[0], 16, 800);
-    } catch (err) {
-      console.error('Model fitting failed:', err);
-      this.step = 'failed';
-      this.statusMessage = 'Calibration failed during model fitting. Please try again with steady lighting.';
-    }
+  private startValidation(): void {
+    this.step = 'validating';
+    this.currentTargetIndex = 0;
+    this.statusMessage = 'Step 3/3: Independent Validation. Look at each validation target.';
+    this.collector.startTarget(this.validationTargets[0], 16, 800);
     this.notify();
   }
 
   private finishValidation(): void {
+    const sampledTargets = new Set(this.allValSamples.map(sample => sample.target.id));
+    if (this.validationTargets.some(target => !sampledTargets.has(target.id))) {
+      this.step = 'failed';
+      this.statusMessage = 'Validation needs accepted samples at every target. Please retry.';
+      this.notify();
+      return;
+    }
     try {
       // Re-run evaluation with collected held-out validation samples
       const finalResult = this.gazeModel.train(
@@ -333,7 +314,6 @@ export class CalibrationManager {
    */
   public retryCurrentTarget(): void {
     if (this.step === 'baseline' && this.baselineTarget) {
-      this.baselineSamples = [];
       this.collector.startTarget(this.baselineTarget, 30, 1000);
       this.statusMessage = 'Retrying central baseline fixation...';
     } else if (this.step === 'calibrating') {
@@ -362,7 +342,7 @@ export class CalibrationManager {
       if (this.currentTargetIndex < this.trainTargets.length) {
         this.collector.startTarget(this.trainTargets[this.currentTargetIndex], 20, 1000);
       } else {
-        this.fitModelAndStartValidation();
+        this.startValidation();
       }
     } else if (this.step === 'validating') {
       const samples = this.collector.getCollectedSamples();

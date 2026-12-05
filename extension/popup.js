@@ -5,6 +5,7 @@
 document.addEventListener('DOMContentLoaded', () => {
   const dwellSelect = document.getElementById('dwell-duration-select');
   const navModeSelect = document.getElementById('nav-mode-select');
+  const gridSizeSelect = document.getElementById('grid-size-select');
   const debugCheck = document.getElementById('debug-mode-check');
   const snapCheck = document.getElementById('magnetic-snap-check');
   const soundCheck = document.getElementById('sound-feedback-check');
@@ -18,6 +19,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (res && res.settings) {
       if (dwellSelect) dwellSelect.value = String(res.settings.dwellTimeMs || 900);
       if (navModeSelect) navModeSelect.value = res.settings.navigationMode || 'gaze-zone';
+      if (gridSizeSelect) gridSizeSelect.value = String(res.settings.gridCols || 3);
       if (debugCheck) debugCheck.checked = !!res.settings.debugMode;
       if (snapCheck) snapCheck.checked = res.settings.magneticSnap !== false;
       if (soundCheck) soundCheck.checked = res.settings.soundFeedback !== false;
@@ -43,6 +45,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const payload = {
       dwellTimeMs: Number(dwellSelect.value),
       navigationMode: navModeSelect.value,
+      gridCols: Number(gridSizeSelect.value),
+      gridRows: Number(gridSizeSelect.value),
       debugMode: debugCheck.checked,
       magneticSnap: snapCheck.checked,
       soundFeedback: soundCheck.checked,
@@ -52,6 +56,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   dwellSelect?.addEventListener('change', saveSettings);
   navModeSelect?.addEventListener('change', saveSettings);
+  gridSizeSelect?.addEventListener('change', saveSettings);
   debugCheck?.addEventListener('change', saveSettings);
   snapCheck?.addEventListener('change', saveSettings);
   soundCheck?.addEventListener('change', saveSettings);

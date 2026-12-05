@@ -11,6 +11,7 @@ import { EyeFeatureExtractor } from '../vision/EyeFeatureExtractor';
 import { GAZE_FEATURE_VERSION, GAZE_REGRESSION_FEATURE_COUNT, assertValidRegressionFeatures } from '../vision/FeatureSchema';
 import { CoordinateManager } from '../calibration/CoordinateManager';
 import { SYNTHETIC_DEV_ONLY_PRIOR } from './PretrainedWeights';
+import { fitVertical, verticalInput, type VerticalFeatures } from './VerticalCalibration';
 
 interface CandidateConfig {
   name: string;
@@ -21,6 +22,7 @@ interface CandidateConfig {
 export class GazeModel {
   private modelX: RidgeRegression;
   private modelY: RidgeRegression;
+  private verticalKind: VerticalFeatures = 'legacy';
   private isTrained: boolean = false;
   private screenWidth: number = 1920;
   private screenHeight: number = 1080;
@@ -51,6 +53,7 @@ export class GazeModel {
     }
     this.modelX.loadModel(SYNTHETIC_DEV_ONLY_PRIOR.weightsX, SYNTHETIC_DEV_ONLY_PRIOR.interceptX, SYNTHETIC_DEV_ONLY_PRIOR.normalizer);
     this.modelY.loadModel(SYNTHETIC_DEV_ONLY_PRIOR.weightsY, SYNTHETIC_DEV_ONLY_PRIOR.interceptY, SYNTHETIC_DEV_ONLY_PRIOR.normalizer);
+    this.verticalKind = 'legacy';
     this.isTrained = true;
     this.bestModelName = 'Quarantined Synthetic Prior (Dev Only)';
   }
@@ -65,6 +68,12 @@ export class GazeModel {
 
   public getIsTrained(): boolean {
     return this.isTrained;
+  }
+
+  public invalidateCalibration(): void {
+    this.isTrained = false;
+    this.lastCalibrationResult = null;
+    this.centralBaseline = null;
   }
 
   /**
@@ -188,24 +197,26 @@ export class GazeModel {
     // 1. Model Selection via LOOCV
     const bestConfig = this.selectBestCandidateLOOCV(trainSamples);
     this.modelX = new RidgeRegression(bestConfig.lambda, bestConfig.degree);
-    this.modelY = new RidgeRegression(bestConfig.lambda, bestConfig.degree);
 
     // 2. Prepare Training Matrix with baseline-calibrated features
     const X_train: number[][] = [];
     const yX_train: number[] = [];
-    const yY_train: number[] = [];
 
     for (const sample of trainSamples) {
       const num = EyeFeatureExtractor.toNumericArray(sample.rawFeatureVector, this.centralBaseline);
       assertValidRegressionFeatures(num, GAZE_REGRESSION_FEATURE_COUNT);
       X_train.push(num);
       yX_train.push(sample.target.normalizedX);
-      yY_train.push(sample.target.normalizedY);
     }
 
     // 3. Fit Model on full training dataset
     const fitResultX = this.modelX.fit(X_train, yX_train);
-    const fitResultY = this.modelY.fit(X_train, yY_train);
+    const vertical = fitVertical(trainSamples.map((sample, index) => ({
+      group: sample.target.id, y: sample.target.normalizedY, v2: X_train[index], raw: sample.rawFeatureVector,
+    })), bestConfig);
+    this.modelY = vertical.model;
+    this.verticalKind = vertical.kind;
+    const fitResultY = vertical.result;
     this.isTrained = true;
 
     // 4. Independent Validation on held-out validation targets
@@ -298,7 +309,8 @@ export class GazeModel {
 
     // Strict acceptance criteria:
     // Accuracy >= 90% and mean pixel error under acceptance radius
-    const passed = accuracyPercentage >= 80 && meanPixelError <= acceptanceRadiusPx && fitResultX.r2 > 0.50 && fitResultY.r2 > 0.50;
+    const passed = valSamples.length > 0 && accuracyPercentage >= 80 &&
+      meanPixelError <= acceptanceRadiusPx && fitResultX.r2 > 0.50 && fitResultY.r2 > 0.50;
 
     const normalizerX = this.modelX.getNormalizer()!;
 
@@ -311,6 +323,10 @@ export class GazeModel {
       stdFeatures: normalizerX.std,
       centralBaseline: this.centralBaseline,
       modelDegree: bestConfig.degree,
+      verticalModel: {
+        ...this.modelY.getNormalizer()!,
+        kind: vertical.kind, degree: vertical.degree, lambda: vertical.lambda, cvError: vertical.score,
+      },
       featureVersion: GAZE_FEATURE_VERSION,
       r2X: fitResultX.r2,
       r2Y: fitResultY.r2,
@@ -352,7 +368,7 @@ export class GazeModel {
     const numeric = EyeFeatureExtractor.toNumericArray(featureVector, this.centralBaseline);
     assertValidRegressionFeatures(numeric, GAZE_REGRESSION_FEATURE_COUNT);
     const normX = this.modelX.predict(numeric);
-    const normY = this.modelY.predict(numeric);
+    const normY = this.modelY.predict(verticalInput(this.verticalKind, numeric, featureVector));
 
     return {
       normalized: { x: normX, y: normY },
@@ -391,7 +407,12 @@ export class GazeModel {
       const degree = data.modelDegree ?? 1;
 
       this.modelX.loadModel(data.weightsX, data.interceptX, normalizer, degree);
-      this.modelY.loadModel(data.weightsY, data.interceptY, normalizer, degree);
+      const vertical = data.verticalModel;
+      if (vertical && !['legacy', 'binocular', 'eye-width', 'left', 'right'].includes(vertical.kind)) {
+        throw new Error('Unsupported vertical feature representation');
+      }
+      this.modelY.loadModel(data.weightsY, data.interceptY, vertical ?? normalizer, vertical?.degree ?? degree);
+      this.verticalKind = vertical?.kind ?? 'legacy';
 
       this.lastCalibrationResult = data;
       this.isTrained = true;

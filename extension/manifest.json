@@ -53,7 +53,7 @@
         "*://*.aajtak.in/*",
         "*://*.bbc.com/*"
       ],
-      "js": ["content.js"],
+      "js": ["gaze_safety.js", "content.js"],
       "css": ["content.css"],
       "run_at": "document_idle"
     }

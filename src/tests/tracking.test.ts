@@ -9,13 +9,58 @@ import { HeadCalibration } from '../headTracking/HeadCalibration';
 import { EyeFeatureExtractor } from '../vision/EyeFeatureExtractor';
 import { HeadPoseEstimator } from '../vision/HeadPoseEstimator';
 import { CalibrationPoints } from '../calibration/CalibrationPoints';
+import { CalibrationManager } from '../calibration/CalibrationManager';
 import { CalibrationValidator } from '../calibration/CalibrationValidator';
 import { CoordinateManager } from '../calibration/CoordinateManager';
 import { GazeModel } from '../eyeTracking/GazeModel';
-import { applyGazeInversion, EyeTracker } from '../eyeTracking/EyeTracker';
+import { verticalInput } from '../eyeTracking/VerticalCalibration';
+import { applyGazeInversion, cameraOffsetToScreen, EyeTracker } from '../eyeTracking/EyeTracker';
 import { FaceLandmarkerService } from '../vision/FaceLandmarker';
 import { AdaptiveEyeRegionTracker } from '../vision/AdaptiveEyeRegionTracker';
 import { NormalizedLandmark, CalibrationResult, CalibrationSample, EyeFeatureVector, CentralBaselineData, TrackingConfigMode } from '../types/tracking';
+
+it('maps unmirrored camera offsets to screen left/right and preserves vertical direction', () => {
+  expect(cameraOffsetToScreen({ x: -0.1, y: -0.2 })).toEqual({ x: 0.1, y: -0.2 });
+  expect(cameraOffsetToScreen({ x: 0.1, y: 0.2 })).toEqual({ x: -0.1, y: 0.2 });
+});
+
+it('preserves the width-relative vertical signal when the lid span halves', () => {
+  const v2 = [0.1, 0.2, 0.1, 0.2, 0.1, 0.2, 0, 0.03, 0];
+  const first = { leftIrisY:0.7, rightIrisY:0.7, leftOpenness:0.2, rightOpenness:0.2 } as EyeFeatureVector;
+  const second = { ...first, leftIrisY:0.9, rightIrisY:0.9, leftOpenness:0.1, rightOpenness:0.1 };
+  const a = verticalInput('eye-width', v2, first);
+  const b = verticalInput('eye-width', v2, second);
+  expect(a[0]).toBeCloseTo(b[0], 10);
+  expect(a[1]).toBeCloseTo(b[1], 10);
+  expect(a[2]).toBe(0.03);
+  expect(verticalInput('legacy', v2, second)).toEqual(v2);
+});
+
+it('builds the neutral baseline exclusively from accepted post-settle frames', () => {
+  const manager = new CalibrationManager(new GazeModel());
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+  const sample: EyeFeatureVector = {
+    leftIrisX: 0.53, leftIrisY: 0.49, rightIrisX: 0.53, rightIrisY: 0.49,
+    leftOpenness: 0.25, rightOpenness: 0.25, headYaw: 0.02, headPitch: 0, headRoll: 0,
+    faceCenterX: 0.5, faceCenterY: 0.5, faceScale: 0.28, timestamp: 0,
+  };
+  try {
+    manager.start(1920, 1080);
+    for (let frame = 0; frame < 80; frame++) {
+      manager.processFeatureVector({ ...sample, leftIrisX: 0.2 }, 1920, 1080);
+    }
+    manager.advanceTarget();
+    expect(manager.getState().step).toBe('baseline');
+    clock.mockReturnValue(5000);
+    for (let frame = 0; frame < 80; frame++) {
+      manager.processFeatureVector({ ...sample, leftIrisX: 0.2, leftOpenness: 0.02 }, 1920, 1080);
+    }
+    for (let frame = 0; frame < 35; frame++) manager.processFeatureVector(sample, 1920, 1080);
+    expect(manager.getState().centralBaseline?.neutralLeftIris.x).toBe(0.53);
+  } finally {
+    clock.mockRestore();
+  }
+});
 
 describe('RidgeRegression Unit Tests', () => {
   it('accurately fits a known linear relationship with L2 regularization', () => {
@@ -135,6 +180,22 @@ describe('GazeConfidence & BlinkDetector Unit Tests', () => {
 });
 
 describe('DwellEngine State & Selection Rearming Unit Tests', () => {
+  it('does not restore decayed dwell progress after a gap in samples', () => {
+    const selected: string[] = [];
+    const engine = new DwellEngine({ dwellTimeMs: 1000, gracePeriodMs: 450 }, id => selected.push(id));
+    const confidence = {
+      confidence: 1, isReliable: true, isBlinking: false,
+      isFaceLost: false, isPoseExtreme: false, isOutOfBounds: false,
+    };
+    engine.update('target', confidence, 0);
+    engine.update('target', confidence, 900);
+    engine.update(null, confidence, 950);
+    engine.update('target', confidence, 2300);
+    engine.update('target', confidence, 2400);
+    expect(selected).toEqual([]);
+    engine.update('target', confidence, 3300);
+    expect(selected).toEqual(['target']);
+  });
   it('counts only observable dwell time across a blink', () => {
     const selections: string[] = [];
     const dwell = new DwellEngine({ dwellTimeMs: 1000 }, id => selections.push(id));
@@ -425,6 +486,11 @@ describe('Calibration & Validation Engine Unit Tests', () => {
     expect(result.r2Y).toBeGreaterThan(0.9);
     expect(result.modelType).toBeDefined();
     expect(result.featureVersion).toBe(2);
+    const priorChoice = model.selectBestCandidateLOOCV(trainSamples);
+    const priorX = new RidgeRegression(priorChoice.lambda, priorChoice.degree);
+    priorX.fit(trainSamples.map(sample => sample.features), trainSamples.map(sample => sample.target.normalizedX));
+    expect(result.weightsX).toEqual(priorX.getWeights());
+    expect(result.verticalModel?.mean.length).toBe(result.weightsY.length);
 
     const restoredModel = new GazeModel();
     expect(restoredModel.deserialize(result)).toBe(true);

@@ -32,6 +32,7 @@ export class DwellEngine {
 
   private currentTargetId: string | null = null;
   private dwellStartTime: number = 0;
+  private activeDurationMs: number = 1000;
   private state: DwellState = 'idle';
   private selectedTargetId: string | null = null; // Locked until gaze departs
   private listeners: Set<DwellListener> = new Set();
@@ -142,9 +143,10 @@ export class DwellEngine {
       }
 
       if (this.isDuringGracePeriod) {
-        // Returned to the same target within grace period!
-        // Adjust dwellStartTime so progress resumes seamlessly
-        const elapsedSoFar = this.savedProgress * this.config.dwellTimeMs;
+        // Apply elapsed decay even if no frames arrived while the gaze was away.
+        const secondsBeyondGrace = Math.max(0, now - this.lastLeaveTime - this.config.gracePeriodMs) / 1000;
+        const retained = Math.max(0, this.savedProgress - secondsBeyondGrace * this.config.decayRatePerSec);
+        const elapsedSoFar = retained * this.activeDurationMs;
         this.dwellStartTime = now - elapsedSoFar;
         this.isDuringGracePeriod = false;
         this.lastLeaveTime = 0;
@@ -152,7 +154,7 @@ export class DwellEngine {
 
       if (this.state === 'dwelling') {
         const elapsed = now - this.dwellStartTime;
-        const progress = Math.min(1.0, elapsed / this.config.dwellTimeMs);
+        const progress = Math.min(1.0, elapsed / this.activeDurationMs);
         this.savedProgress = progress;
         this.notifyProgress(progress);
 
@@ -185,6 +187,10 @@ export class DwellEngine {
       // Fresh new target
       this.selectedTargetId = null;
       this.dwellStartTime = now;
+      // Require a little more confirmation for a marginal but reliable acquisition.
+      const confidencePenalty = Number.isFinite(confidence.confidence)
+        ? Math.max(0, Math.min(0.2, 0.8 - confidence.confidence)) : 0;
+      this.activeDurationMs = this.config.dwellTimeMs * (1 + confidencePenalty);
       this.savedProgress = 0;
       this.state = 'dwelling';
       this.notifyProgress(0);
