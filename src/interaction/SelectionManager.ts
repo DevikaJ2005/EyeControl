@@ -276,6 +276,38 @@ export class SelectionManager {
     }
   }
 
+  /** Mouse hover dwell for Hybrid Mouse + Gaze Mode; bypasses gaze-calibration gates. */
+  public updateMouse(point: Point2D, now: number = performance.now()): void {
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y) || this.practice) {
+      this.cancel();
+      return;
+    }
+    this.blinkStartTime = null;
+    this.blinkTarget = null;
+    this.blinkFrames = 0;
+    this.blinkRearmTarget = null;
+
+    const targetId = this.isRestModeActive
+      ? this.findRestModeTarget(point)
+      : this.findHoveredTargetWithProximity(point);
+    if (targetId !== this.lastHoveredTargetId) {
+      this.getActiveHoveredTarget()?.element?.removeAttribute?.('data-gaze-lock');
+      this.lastHoveredTargetId = targetId;
+    }
+    this.getActiveHoveredTarget()?.element?.setAttribute?.('data-gaze-lock', 'mouse');
+    this.currentSnappedPoint = targetId ? point : null;
+
+    // Mouse mode always provides hover dwell, even if gaze selection is blink-only.
+    this.dwellEngine.update(targetId, {
+      confidence: 1,
+      isReliable: true,
+      isBlinking: false,
+      isFaceLost: false,
+      isPoseExtreme: false,
+      isOutOfBounds: false,
+    }, now);
+  }
+
   /**
    * Applies gentle magnetic attraction toward target center
    */

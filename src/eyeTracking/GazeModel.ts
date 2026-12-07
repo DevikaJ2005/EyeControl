@@ -224,9 +224,18 @@ export class GazeModel {
     const validationTargets = new Map<string, { target: CalibrationSample['target']; predictedPoints: Point2D[]; predictedNorm: Point2D[] }>();
 
     let droppedSamplesCount = 0;
+    const frames: {distance:number;x:number;y:number}[] = [];
+    const steps: number[] = [];
+    let prior: {id:string; pixel:Point2D; time:number} | undefined;
 
     for (const sample of evalSamples) {
       const pred = this.predictRaw(sample.rawFeatureVector);
+      const x = Math.abs(pred.pixel.x-sample.target.x), y = Math.abs(pred.pixel.y-sample.target.y);
+      frames.push({x,y,distance:Math.hypot(x,y)});
+      if (prior?.id === sample.target.id && sample.timestamp > prior.time && sample.timestamp-prior.time <= 400) {
+        steps.push(CoordinateManager.euclideanDistance(pred.pixel,prior.pixel));
+      }
+      prior = {id:sample.target.id,pixel:pred.pixel,time:sample.timestamp};
 
       // Check if prediction is physically wild / out of bounds
       if (!CoordinateManager.isWithinBounds(pred.normalized, 0.25)) {
@@ -313,6 +322,9 @@ export class GazeModel {
       meanPixelError <= acceptanceRadiusPx && fitResultX.r2 > 0.50 && fitResultY.r2 > 0.50;
 
     const normalizerX = this.modelX.getNormalizer()!;
+    const distances = frames.map(frame=>frame.distance).sort((a,b)=>a-b);
+    const mean = (values:number[])=>values.reduce((sum,value)=>sum+value,0)/values.length;
+    const quantile = (sorted:number[], q:number)=>sorted[Math.ceil(sorted.length*q)-1];
 
     const result: CalibrationResult = {
       weightsX: this.modelX.getWeights(),
@@ -333,6 +345,11 @@ export class GazeModel {
       meanValidationPixelError: Math.round(meanPixelError),
       medianValidationPixelError: Math.round(medianPixelError),
       maxValidationPixelError: Math.round(maxPixelError),
+      frameValidation: valSamples.length && distances.length ? {
+        frames:frames.length, mean:mean(distances), median:quantile(distances,.5), p90:quantile(distances,.9),
+        max:distances[distances.length-1], x:mean(frames.map(frame=>frame.x)), y:mean(frames.map(frame=>frame.y)),
+        jitter:steps.length ? quantile(steps.sort((a,b)=>a-b),.5) : null,
+      } : undefined,
       overallAccuracyPercentage: accuracyPercentage,
       trackingLossPercentage,
       targetMetrics,

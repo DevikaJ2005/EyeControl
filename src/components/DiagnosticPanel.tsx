@@ -52,7 +52,7 @@ export const DiagnosticPanel: React.FC<DiagnosticPanelProps> = ({
   const calibStatusLabel =
     mode === 'eye'
       ? calibrationResult?.passed
-        ? `PASSED (${calibrationResult.calibrationMethod}, ${calibrationResult.overallAccuracyPercentage}%)`
+        ? `Passed (${calibrationResult.targetMetrics.filter(target=>target.isHit).length}/${calibrationResult.targetMetrics.length} validation targets hit)`
         : 'NOT CALIBRATED'
       : diagnosticInfo.systemStatus === 'validated_tracking'
       ? 'HEAD NEUTRAL SET'

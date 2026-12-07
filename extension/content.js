@@ -30,6 +30,7 @@
     scrollThresholdMs: 650,
     magneticSnap: true,
     soundFeedback: true,
+    hybridMouseGaze: false,
     highlightElements: true,
     isPaused: false,
   };
@@ -99,6 +100,11 @@
   let dockRoot = null;
   let settingsRevision = 0;
   let hudRoot = null;
+  let hybridInputSource = 'gaze';
+  let lastPhysicalMouseAt = -Infinity;
+  let hybridCursorPoint = {x:window.innerWidth/2,y:window.innerHeight/2};
+  let hybridHandoffStarted = 0;
+  let hybridHandoffFrom = null;
 
   // =========================================================================
   // 2. AUDIO FEEDBACK CHIME
@@ -792,6 +798,30 @@
   // =========================================================================
   const handleGazeInput = (x, y, confidence = { isReliable: true }) => {
     const now = performance.now();
+    if (config.hybridMouseGaze) {
+      if (hybridInputSource === 'mouse' && now-lastPhysicalMouseAt < 2000) {
+        cancelGazeInteraction();
+        return;
+      }
+      if (hybridInputSource === 'mouse' || hybridInputSource === 'idle') {
+        hybridInputSource = 'returning';
+        hybridHandoffStarted = now;
+        hybridHandoffFrom = {...hybridCursorPoint};
+        cancelGazeInteraction();
+        updateHybridCursorSource();
+      }
+      if (hybridInputSource === 'returning') {
+        const progress = Math.max(0,Math.min(1,(now-hybridHandoffStarted)/320));
+        const eased = progress*progress*(3-2*progress);
+        hybridCursorPoint = {x:hybridHandoffFrom.x+(x-hybridHandoffFrom.x)*eased,
+          y:hybridHandoffFrom.y+(y-hybridHandoffFrom.y)*eased};
+        if (cursorEl) cursorEl.style.transform = `translate3d(${hybridCursorPoint.x}px, ${hybridCursorPoint.y}px, 0)`;
+        if (progress < 1) return;
+        hybridInputSource = 'gaze';
+        hybridHandoffFrom = null;
+        updateHybridCursorSource();
+      }
+    }
     lastInputArrival = now;
     frameCounter++;
 
@@ -832,13 +862,13 @@
     if (config.navigationMode === 'grid' && gridLevel !== 2 && !dockTarget) target = null;
     let displayX = filteredGazeX;
     let displayY = filteredGazeY;
-    if (config.gridAnchor && currentGridCell >= 0) {
+    if (!config.hybridMouseGaze && config.gridAnchor && currentGridCell >= 0) {
       const rect = config.adaptiveGrid && target?.getBoundingClientRect();
       displayX = rect ? rect.left+rect.width/2 : ((currentGridCell % config.gridCols)+0.5)*innerWidth/config.gridCols;
       displayY = rect ? rect.top+rect.height/2 : (Math.floor(currentGridCell/config.gridCols)+0.5)*innerHeight/config.gridRows;
     }
 
-    if (!config.gridAnchor && target && config.magneticSnap && !target.closest('#eyecontrol-dock-root')) {
+    if (!config.hybridMouseGaze && !config.gridAnchor && target && config.magneticSnap && !target.closest('#eyecontrol-dock-root')) {
       const rect = target.getBoundingClientRect();
       const centerX = rect.left + rect.width / 2;
       const centerY = rect.top + rect.height / 2;
@@ -849,6 +879,7 @@
     if (cursorEl) {
       cursorEl.style.transform = `translate3d(${displayX}px, ${displayY}px, 0)`;
     }
+    hybridCursorPoint = {x:displayX,y:displayY};
 
     // 5. Update Dwell Engine
     updateDwell(target, now);
@@ -870,6 +901,22 @@
       resetSubGrid();
     }
   };
+  const updateHybridCursorSource = () => {
+    if (cursorEl) cursorEl.dataset.inputSource = hybridInputSource;
+  };
+  const activateMouseControl = (event) => {
+    if (!config.hybridMouseGaze || (event.pointerType && event.pointerType !== 'mouse')) return;
+    lastPhysicalMouseAt = performance.now();
+    hybridInputSource = 'mouse';
+    hybridCursorPoint = {x:event.clientX,y:event.clientY};
+    hybridHandoffFrom = null;
+    if (cursorEl) cursorEl.style.transform = `translate3d(${event.clientX}px, ${event.clientY}px, 0)`;
+    if (cursorRoot) cursorRoot.classList.add('eyecontrol-hybrid-cursor-active');
+    cancelGazeInteraction();
+    updateHybridCursorSource();
+  };
+  window.addEventListener('pointermove',activateMouseControl,true);
+  window.addEventListener('pointerdown',activateMouseControl,true);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { returnGesture.reset(); cancelGazeInteraction(); }
   });
@@ -880,18 +927,38 @@
       lastStreamArrival = 0;
       returnGesture.reset();
       cancelGazeInteraction();
+      if (config.hybridMouseGaze && hybridInputSource === 'gaze') {
+        hybridInputSource = 'idle';
+        if (cursorEl) cursorEl.style.opacity = '0.35';
+        updateHybridCursorSource();
+      }
     }
   }, 100);
   const applySettings = (next) => {
     settingsRevision++;
     const previousSize = `${config.gridRows}/${config.gridCols}`;
+    const previousHybrid = config.hybridMouseGaze;
     Object.assign(config, next);
+    if (next.hybridMouseGaze !== undefined) config.hybridMouseGaze = next.hybridMouseGaze === true;
     if (![2, 3, 4].includes(config.gridRows)) config.gridRows = 3;
     if (![2, 3, 4].includes(config.gridCols)) config.gridCols = 3;
     returnGesture.reset();
     cancelGazeInteraction();
     if (previousSize !== `${config.gridRows}/${config.gridCols}`) rebuildGrid();
     if (gridRoot) gridRoot.className = config.debugMode ? 'eyecontrol-grid-debug' : '';
+    document.documentElement.classList.toggle('eyecontrol-hybrid-active',config.hybridMouseGaze);
+    if (cursorRoot) {
+      cursorRoot.classList.toggle('eyecontrol-hybrid-cursor-active',config.hybridMouseGaze);
+      cursorEl?.classList.toggle('eyecontrol-hybrid-cursor',config.hybridMouseGaze);
+      if (!config.hybridMouseGaze) {
+        hybridInputSource = 'gaze';
+        if (cursorEl) cursorEl.style.opacity = '1';
+      }
+    }
+    if (config.hybridMouseGaze) {
+      if (!previousHybrid) hybridInputSource = lastStreamArrival && performance.now()-lastStreamArrival<300 ? 'gaze' : 'idle';
+      updateHybridCursorSource();
+    }
     if (hudRoot) hudRoot.classList.toggle('is-minimized', !config.debugMode);
     const mode = document.getElementById('eye-mode-label');
     if (mode) mode.textContent = config.navigationMode === 'gaze-zone' ? 'Scroll' : config.navigationMode === 'grid' ? 'Grid Mode' : 'Browse';
@@ -920,8 +987,15 @@
       }
       const valid = globalThis.eyeControlAcceptsGaze(message.payload, Date.now(), lastStreamTimestamp);
       lastStreamTimestamp = stamp;
-      const gesture = returnGesture.update(config.returnGesture,
-        message.payload.deliberateClosure === true ? 'closed' : valid ? 'open' : 'invalid', performance.now());
+      if (config.hybridMouseGaze && hybridInputSource === 'mouse' && performance.now()-lastPhysicalMouseAt < 2000) {
+        lastStreamArrival = performance.now();
+        cancelGazeInteraction();
+        return;
+      }
+      const allowBlinkActions = !config.hybridMouseGaze || hybridInputSource === 'gaze';
+      const gesture = allowBlinkActions ? returnGesture.update(config.returnGesture,
+        message.payload.deliberateClosure === true ? 'closed' : valid ? 'open' : 'invalid', performance.now()) :
+        (returnGesture.reset(),{returnHome:false,suppress:false,count:0});
       if (gesture.returnHome || gesture.suppress || !valid) {
         lastStreamArrival = performance.now();
         cancelGazeInteraction();
@@ -950,7 +1024,8 @@
 
   // Direct mouse fallback for local debugging without camera
   window.addEventListener('mousemove', (e) => {
-    if (config.debugMode && !config.isPaused && !lastStreamArrival) {
+    if (config.hybridMouseGaze) activateMouseControl(e);
+    else if (config.debugMode && !config.isPaused && !lastStreamArrival) {
       handleGazeInput(e.clientX, e.clientY, { isReliable: true });
     }
   });

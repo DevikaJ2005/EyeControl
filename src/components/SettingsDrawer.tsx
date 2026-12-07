@@ -26,6 +26,7 @@ interface SettingsDrawerProps {
   settings: UserAccessibilitySettings;
   onUpdateSettings: (updates: Partial<UserAccessibilitySettings>) => void;
   onNavigateRecalibrate: () => void;
+  onCheckCameraAlignment: () => void;
   onCalibrationsDeleted: () => void;
 }
 
@@ -35,6 +36,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   settings,
   onUpdateSettings,
   onNavigateRecalibrate,
+  onCheckCameraAlignment,
   onCalibrationsDeleted,
   cameraId = '',
   captureWidth,
@@ -145,6 +147,17 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             </DwellButton>
           </div>
 
+          <label className="hybrid-input-toggle">
+            <input
+              type="checkbox"
+              aria-label="Hybrid Mouse + Gaze Mode"
+              checked={settings.hybridMouseGaze === true}
+              onChange={(event) => onUpdateSettings({ hybridMouseGaze: event.currentTarget.checked })}
+            />
+            <span>Hybrid Mouse + Gaze Mode</span>
+          </label>
+          <p className="hybrid-input-help">Hover over an option to fill its blue dwell progress. Gaze control returns after two seconds without mouse movement.</p>
+
           {/* Gaze Direction Alignment */}
           <div style={{ marginTop: '4px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
             <DwellButton
@@ -173,6 +186,16 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
           <h3 style={{ fontSize: 'var(--font-size-md)', color: 'var(--text-secondary)' }}>
             Calibration
           </h3>
+          <DwellButton
+            id="setting-btn-camera-alignment"
+            onClick={onCheckCameraAlignment}
+            variant="surface"
+            size="large"
+            ariaLabel="Check camera positioning"
+          >
+            <Eye size={22} />
+            <span>Check Camera Positioning</span>
+          </DwellButton>
           <DwellButton
             id="setting-btn-recalibrate"
             onClick={() => {

@@ -22,6 +22,11 @@
   user-select: none;
 }
 
+html.eyecontrol-hybrid-active,
+html.eyecontrol-hybrid-active * {
+  cursor: none !important;
+}
+
 .eyecontrol-cursor {
   position: absolute;
   width: 44px;

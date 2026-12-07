@@ -1,6 +1,41 @@
 import { test, expect } from '@playwright/test';
+import path from 'node:path';
 
 test.describe('EyeControl Milestone 1 Browser Verification', () => {
+  test('owns one camera scheduler and dispatches each media frame once', async ({page})=>{
+    await page.goto('/',{waitUntil:'commit'});
+    const result = await page.evaluate(async ()=>{
+      const {CameraManager}=await import('/src/camera/CameraManager.ts');
+      let hidden=false, requests=0, frames=0, stops=0;
+      Object.defineProperty(document,'hidden',{configurable:true,get:()=>hidden});
+      Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,
+        value:async()=>({getVideoTracks:()=>[{getSettings:()=>({})}],getTracks:()=>[{stop:()=>stops++}]})});
+      const callbacks=new Map<number,VideoFrameRequestCallback>();
+      const video={currentTime:1,readyState:4,videoWidth:640,videoHeight:480,play:async()=>{},
+        requestVideoFrameCallback:(callback:VideoFrameRequestCallback)=>{callbacks.set(++requests,callback);return requests;},
+        cancelVideoFrameCallback:(id:number)=>callbacks.delete(id)} as unknown as HTMLVideoElement;
+      const manager=new CameraManager({onFrame:()=>frames++});
+      await manager.startCamera(video);
+      const tick=(mediaTime:number)=>{
+        const [id,callback]=[...callbacks.entries()][0];
+        callbacks.delete(id);
+        callback(performance.now(),{mediaTime} as VideoFrameCallbackMetadata);
+      };
+      tick(1);
+      tick(1);
+      hidden=true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      const pendingWhileHidden=callbacks.size;
+      await new Promise(resolve=>setTimeout(resolve,75));
+      hidden=false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      const pendingAfterReturn=callbacks.size;
+      tick(2);
+      manager.stopCamera();
+      return {frames,pendingWhileHidden,pendingAfterReturn,pendingAfterStop:callbacks.size,stops};
+    });
+    expect(result).toEqual({frames:2,pendingWhileHidden:0,pendingAfterReturn:1,pendingAfterStop:0,stops:1});
+  });
   test('retains only deduplicated labelled data from successful compatible calibrations', async ({page})=>{
     await page.goto('/',{waitUntil:'commit'});
     await expect(page.locator('#block-6')).toBeVisible({timeout:30000});
@@ -111,6 +146,18 @@ test.describe('EyeControl Milestone 1 Browser Verification', () => {
     await page.click('#btn-close-settings');
     await expect(page.locator('#settings-drawer-title')).not.toBeVisible();
     await expect(page.locator('text=hold 1.5 s')).toBeVisible();
+  });
+
+  test('opens the independent camera positioning assistant from Settings', async ({ page }) => {
+    await page.goto('/');
+    await page.click('#block-5');
+    await expect(page.locator('#setting-btn-camera-alignment')).toBeVisible();
+    await page.click('#setting-btn-camera-alignment');
+    await expect(page.getByRole('dialog', { name: 'Camera positioning check' })).toBeVisible();
+    await expect(page.getByText(/Eye level cannot be determined reliably/i)).toBeVisible();
+    await expect(page.getByRole('link', { name:'Open isolated five-target vertical iris diagnostic' })).toHaveAttribute('href', '/?gazeLab&raw&vertical=1');
+    await page.getByRole('button', { name: 'Close camera positioning check' }).click();
+    await expect(page.getByRole('dialog', { name: 'Camera positioning check' })).not.toBeVisible();
   });
 
   test('navigates to Speak AAC board and Help & Emergency without tracking', async ({ page }) => {
@@ -225,5 +272,107 @@ test.describe('EyeControl Milestone 1 Browser Verification', () => {
     const afterRect = await phraseBtn.evaluate((el) => el.getBoundingClientRect().top);
     expect(beforeRect).toBeGreaterThan(0);
     expect(afterRect).toBeGreaterThan(0);
+  });
+
+  test('opens the passive raw gaze lab with the trained Fold 3 model and no selection controls', async ({ page }) => {
+    await page.goto('/?gazeLab=1&raw=1');
+    await expect(page.getByRole('heading', { name:'Raw gaze verification' })).toBeVisible({timeout:30000});
+    await expect(page.getByLabel('Filter')).toHaveValue('raw');
+    await expect(page.getByText('Start nine-point check')).toBeVisible();
+    await expect(page.getByLabel('Trial')).toHaveCount(0);
+    await expect(page.getByText(/no selection, click, scroll, blink, backend, or extension actions/i)).toBeVisible();
+    const fold = await page.evaluate(async () => (await (await fetch('/__eye_research/model.json')).json()).fold);
+    expect(fold).toBe(3);
+    await page.getByLabel('Model').selectOption('neural');
+    await page.getByRole('button', {name:'Check browser / Python parity'}).click();
+    await expect(page.locator('output')).toContainText('full input + runtime');
+    const parity = await page.locator('output').textContent();
+    const deltas = parity?.match(/image tensor ([\d.e-]+) · features ([\d.e-]+) · runtime only ([\d.e-]+) · full input \+ runtime ([\d.e-]+)/);
+    expect(deltas, parity ?? 'Parity output missing').not.toBeNull();
+    expect(Number(deltas![1])).toBeLessThanOrEqual(0.0176);
+    expect(Number(deltas![2])).toBeLessThanOrEqual(0.000001);
+    expect(Number(deltas![3])).toBeLessThanOrEqual(0.00001);
+    expect(Number(deltas![4])).toBeLessThanOrEqual(0.001);
+    await page.goto('/?gazeLab=1&raw=1&vertical=1');
+    await expect(page.getByRole('heading', { name:'Raw gaze verification' })).toBeVisible({timeout:30000});
+    await expect(page.getByLabel('Vertical eye test')).toBeChecked();
+    await expect(page.getByRole('region', { name:'Live vertical iris movement graph' })).toBeVisible();
+    await expect(page.getByText('Run full vertical evaluation')).toBeVisible();
+  });
+
+  test('unified round gaze cursor follows mouse, hides the native cursor, and remains reversible', async ({page})=>{
+    await page.goto('/');
+    await page.locator('#block-5').click();
+    const toggle = page.getByRole('checkbox',{name:'Hybrid Mouse + Gaze Mode'});
+    await expect(toggle).not.toBeChecked();
+    await toggle.check();
+    await expect(page.locator('.hybrid-mouse-gaze-active')).toHaveCount(1);
+    await page.mouse.move(240,180);
+    const cursor = page.getByTestId('unified-input-cursor');
+    await expect(cursor).toBeVisible();
+    await expect(cursor).toHaveAttribute('data-input-source','mouse');
+    await expect(cursor.locator('div').first()).toHaveCSS('border-radius','50%');
+    const nativeCursor = await page.locator('#root button').first().evaluate(el=>getComputedStyle(el).cursor);
+    expect(nativeCursor).toBe('none');
+    await toggle.uncheck();
+    await expect(page.locator('.hybrid-mouse-gaze-active')).toHaveCount(0);
+    await expect(cursor).toHaveCount(0);
+  });
+
+  test('mouse hover fills the existing blue dwell progress in Hybrid Mouse + Gaze Mode', async ({page})=>{
+    await page.goto('/');
+    await page.locator('#block-5').click();
+    await page.getByRole('checkbox',{name:'Hybrid Mouse + Gaze Mode'}).check();
+    const dwellTarget = page.locator('#setting-dwell-1500');
+    await dwellTarget.scrollIntoViewIfNeeded();
+    const bounds = await dwellTarget.boundingBox();
+    expect(bounds).not.toBeNull();
+    await page.mouse.move(bounds!.x+bounds!.width/2,bounds!.y+bounds!.height/2);
+    await expect(dwellTarget).toHaveAttribute('data-dwell-state','dwelling');
+    await expect(page.getByTestId('eye-cursor-progress-ring')).toBeVisible();
+    const progressWidth = await dwellTarget.evaluate(el=>{
+      const fill=[...el.querySelectorAll('span')].find(span=>(span as HTMLElement).style.backgroundColor==='rgb(0, 136, 255)');
+      return fill ? (fill as HTMLElement).getBoundingClientRect().width : 0;
+    });
+    expect(progressWidth).toBeGreaterThan(0);
+  });
+
+  test('extension content script uses the same hybrid mouse and gaze handoff', async ({page})=>{
+    await page.addInitScript(()=>{
+      const chromeApi:any = (window as any).chrome ?? {};
+      chromeApi.runtime = {
+        onMessage:{addListener:(listener:(message:any)=>void)=>{(window as any).__eyeControlExtensionMessage=listener;}},
+        sendMessage:async (message:any)=>message?.type==='GET_STATUS' ? {settings:{hybridMouseGaze:true}} : {success:true},
+        getManifest:()=>({content_scripts:[]}),
+      };
+      Object.defineProperty(window,'chrome',{configurable:true,value:chromeApi});
+    });
+    await page.goto('/');
+    await page.addScriptTag({path:path.resolve(process.cwd(),'extension/gaze_safety.js')});
+    await page.addScriptTag({path:path.resolve(process.cwd(),'extension/content.js')});
+    await page.addStyleTag({path:path.resolve(process.cwd(),'extension/content.css')});
+    await expect(page.locator('#eyecontrol-hybrid-mode')).toHaveCount(0);
+    await page.mouse.move(230,170);
+    await expect(page.locator('.eyecontrol-cursor')).toHaveAttribute('data-input-source','mouse');
+    await expect(page.locator('html')).toHaveClass(/eyecontrol-hybrid-active/);
+    expect(await page.locator('body').evaluate(el=>getComputedStyle(el).cursor)).toBe('none');
+    await expect(page.locator('.eyecontrol-cursor-inner-dot')).toBeVisible();
+    await expect(page.locator('.eyecontrol-cursor-arrow')).toHaveCount(0);
+    const transform = await page.locator('.eyecontrol-cursor').evaluate(el=>(el as HTMLElement).style.transform);
+    expect(transform).toContain('230px, 170px');
+
+    await page.waitForTimeout(2050);
+    const sendGaze = () => page.evaluate(()=>{
+      const listener=(window as any).__eyeControlExtensionMessage;
+      listener?.({type:'GAZE_POINT_UPDATE',ownership:'hybrid-test',payload:{
+        x:500,y:350,viewportWidth:window.innerWidth,viewportHeight:window.innerHeight,
+        confidence:.95,timestamp:Date.now(),deliberateClosure:false,
+      }});
+    });
+    await sendGaze();
+    await expect(page.locator('.eyecontrol-cursor')).toHaveAttribute('data-input-source','returning');
+    await page.waitForTimeout(360);
+    await sendGaze();
+    await expect(page.locator('.eyecontrol-cursor')).toHaveAttribute('data-input-source','gaze');
   });
 });

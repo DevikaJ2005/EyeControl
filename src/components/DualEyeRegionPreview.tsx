@@ -36,6 +36,8 @@ export const DualEyeRegionPreview: React.FC<DualEyeRegionPreviewProps> = ({
   const [isMirrored, setIsMirrored] = useState(true);
   const [isCollapsed, setIsCollapsed] = useState(isCalibrationMode);
   const [showBenchmarkDetails, setShowBenchmarkDetails] = useState(false);
+  const currentEyes = useRef(adaptiveState);
+  currentEyes.current = adaptiveState;
 
   // Sync calibration mode collapse state
   useEffect(() => {
@@ -49,17 +51,22 @@ export const DualEyeRegionPreview: React.FC<DualEyeRegionPreviewProps> = ({
     if (isCollapsed || !videoElement) return;
 
     let animId: number;
+    let lastPaint = -Infinity;
+    let lastMediaTime = -1;
 
-    const render = () => {
+    const render = (now: number) => {
       if (
         leftCanvasRef.current &&
         rightCanvasRef.current &&
-        videoElement.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
+        videoElement.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+        now-lastPaint >= 66 && videoElement.currentTime !== lastMediaTime
       ) {
+        lastPaint = now;
+        lastMediaTime = videoElement.currentTime;
         AdaptiveEyeRegionTracker.renderEyeCropToCanvas(
           leftCanvasRef.current,
           videoElement,
-          adaptiveState.leftEyeROI,
+          currentEyes.current.leftEyeROI,
           true,
           isMirrored
         );
@@ -67,7 +74,7 @@ export const DualEyeRegionPreview: React.FC<DualEyeRegionPreviewProps> = ({
         AdaptiveEyeRegionTracker.renderEyeCropToCanvas(
           rightCanvasRef.current,
           videoElement,
-          adaptiveState.rightEyeROI,
+          currentEyes.current.rightEyeROI,
           false,
           isMirrored
         );
@@ -78,7 +85,7 @@ export const DualEyeRegionPreview: React.FC<DualEyeRegionPreviewProps> = ({
 
     animId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(animId);
-  }, [videoElement, adaptiveState, isMirrored, isCollapsed]);
+  }, [videoElement, isMirrored, isCollapsed]);
 
   const leftOpenPercent = Math.round((adaptiveState.leftEyeROI?.openness ?? 0) * 100);
   const rightOpenPercent = Math.round((adaptiveState.rightEyeROI?.openness ?? 0) * 100);

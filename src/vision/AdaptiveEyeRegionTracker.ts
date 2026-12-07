@@ -209,6 +209,7 @@ export class AdaptiveEyeRegionTracker {
       isReliable: leftEyeValid,
       openness: leftOpenness,
       irisCenter: { x: leftIris.x, y: leftIris.y },
+      rawIrisCenter: { x: landmarks[EyeFeatureExtractor.LEFT_IRIS_CENTER].x, y: landmarks[EyeFeatureExtractor.LEFT_IRIS_CENTER].y },
       innerCorner: { x: leftInner.x, y: leftInner.y },
       outerCorner: { x: leftOuter.x, y: leftOuter.y },
       upperLid: { x: leftUpper.x, y: leftUpper.y },
@@ -222,6 +223,7 @@ export class AdaptiveEyeRegionTracker {
       isReliable: rightEyeValid,
       openness: rightOpenness,
       irisCenter: { x: rightIris.x, y: rightIris.y },
+      rawIrisCenter: { x: landmarks[EyeFeatureExtractor.RIGHT_IRIS_CENTER].x, y: landmarks[EyeFeatureExtractor.RIGHT_IRIS_CENTER].y },
       innerCorner: { x: rightInner.x, y: rightInner.y },
       outerCorner: { x: rightOuter.x, y: rightOuter.y },
       upperLid: { x: rightUpper.x, y: rightUpper.y },
@@ -359,6 +361,18 @@ export class AdaptiveEyeRegionTracker {
     };
   }
 
+  public static getCornerAnchoredDiagnosticBox(roi: EyeRegionROI): FaceBoundingBox {
+    const width = Math.hypot(roi.innerCorner.x - roi.outerCorner.x, roi.innerCorner.y - roi.outerCorner.y);
+    const centerY = (roi.innerCorner.y + roi.outerCorner.y) / 2;
+    if (width <= 1e-4) return { ...roi.box };
+    return {
+      x: Math.min(roi.innerCorner.x, roi.outerCorner.x) - width * .3,
+      y: centerY - width * .55,
+      width: width * 1.6,
+      height: width * 1.1,
+    };
+  }
+
   /**
    * Render enlarged diagnostic eye preview with high-quality interpolation onto a target canvas
    */
@@ -367,7 +381,8 @@ export class AdaptiveEyeRegionTracker {
     video: HTMLVideoElement,
     roi: EyeRegionROI | null,
     isLeft: boolean,
-    isMirrored: boolean = false
+    isMirrored: boolean = false,
+    diagnosticStableCrop: boolean = false
   ): void {
     const ctx = canvas.getContext('2d');
     if (!ctx || !video || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
@@ -393,11 +408,15 @@ export class AdaptiveEyeRegionTracker {
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
 
+    // In diagnostic mode, anchor the crop to the eye corners rather than the moving eyelids.
+    // This makes iris motion visible in crop coordinates without changing tracking features.
+    const cropBox = diagnosticStableCrop ? this.getCornerAnchoredDiagnosticBox(roi) : roi.box;
+
     // Video crop coordinates in native video pixel space
-    const sx = Math.max(0, roi.box.x * video.videoWidth);
-    const sy = Math.max(0, roi.box.y * video.videoHeight);
-    const sw = Math.min(video.videoWidth - sx, roi.box.width * video.videoWidth);
-    const sh = Math.min(video.videoHeight - sy, roi.box.height * video.videoHeight);
+    const sx = Math.max(0, cropBox.x * video.videoWidth);
+    const sy = Math.max(0, cropBox.y * video.videoHeight);
+    const sw = Math.min(video.videoWidth - sx, cropBox.width * video.videoWidth);
+    const sh = Math.min(video.videoHeight - sy, cropBox.height * video.videoHeight);
 
     if (sw > 0 && sh > 0) {
       if (isMirrored) {
@@ -408,11 +427,12 @@ export class AdaptiveEyeRegionTracker {
       ctx.drawImage(video, sx, sy, sw, sh, 0, 0, w, h);
 
       // 2. Landmark overlays in crop coordinate space
-      const irisPt = this.mapToCrop(roi.irisCenter, roi.box, w, h);
-      const innerPt = this.mapToCrop(roi.innerCorner, roi.box, w, h);
-      const outerPt = this.mapToCrop(roi.outerCorner, roi.box, w, h);
-      const upperPt = this.mapToCrop(roi.upperLid, roi.box, w, h);
-      const lowerPt = this.mapToCrop(roi.lowerLid, roi.box, w, h);
+      const irisPt = this.mapToCrop(roi.irisCenter, cropBox, w, h);
+      const rawIrisPt = roi.rawIrisCenter ? this.mapToCrop(roi.rawIrisCenter, cropBox, w, h) : null;
+      const innerPt = this.mapToCrop(roi.innerCorner, cropBox, w, h);
+      const outerPt = this.mapToCrop(roi.outerCorner, cropBox, w, h);
+      const upperPt = this.mapToCrop(roi.upperLid, cropBox, w, h);
+      const lowerPt = this.mapToCrop(roi.lowerLid, cropBox, w, h);
 
       // 2. Full anatomical 16-point eyelid curvature line
       ctx.strokeStyle = '#DCE7DE';
@@ -420,10 +440,10 @@ export class AdaptiveEyeRegionTracker {
       ctx.beginPath();
 
       if (roi.eyelidContour && roi.eyelidContour.length > 0) {
-        const p0 = this.mapToCrop(roi.eyelidContour[0], roi.box, w, h);
+        const p0 = this.mapToCrop(roi.eyelidContour[0], cropBox, w, h);
         ctx.moveTo(p0.x, p0.y);
         for (let i = 1; i < roi.eyelidContour.length; i++) {
-          const pt = this.mapToCrop(roi.eyelidContour[i], roi.box, w, h);
+          const pt = this.mapToCrop(roi.eyelidContour[i], cropBox, w, h);
           ctx.lineTo(pt.x, pt.y);
         }
         ctx.closePath();
@@ -449,6 +469,15 @@ export class AdaptiveEyeRegionTracker {
       ctx.arc(irisPt.x, irisPt.y, 4.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+      if (diagnosticStableCrop && rawIrisPt) {
+        ctx.fillStyle = '#E76F51';
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(rawIrisPt.x, rawIrisPt.y, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
     }
 
     ctx.restore();

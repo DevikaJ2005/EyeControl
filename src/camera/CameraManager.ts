@@ -18,7 +18,10 @@ export class CameraManager {
   private isRunning: boolean = false;
   private animationFrameId: number | null = null;
   private videoCallbackId: number | null = null;
-  private lastFrameTimestamp: number = 0;
+  private lastMediaTime = -1;
+  private startPending = false;
+  private generation = 0;
+  private fpsTimer: number | null = null;
   private frameCount: number = 0;
   private lastFpsUpdateTime: number = 0;
   private currentFps: number = 0;
@@ -64,8 +67,11 @@ export class CameraManager {
    * Start camera stream with 640x480 native 480p constraint
    */
   public async startCamera(videoElement: HTMLVideoElement, preferredDeviceId?: string): Promise<boolean> {
+    if (this.startPending) return false;
+    this.stopCamera();
+    const generation = this.generation;
+    this.startPending = true;
     try {
-      this.stopCamera();
       this.videoElement = videoElement;
 
       const constraints: MediaStreamConstraints = {
@@ -79,19 +85,18 @@ export class CameraManager {
         audio: false,
       };
 
-      this.stream = await navigator.mediaDevices.getUserMedia(constraints);
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      if (generation !== this.generation) {
+        stream.getTracks().forEach(track=>track.stop());
+        return false;
+      }
+      this.stream = stream;
       this.videoElement.srcObject = this.stream;
       this.videoElement.playsInline = true;
       this.videoElement.muted = true;
 
-      await new Promise<void>((resolve, reject) => {
-        if (!this.videoElement) return reject(new Error('No video element'));
-        this.videoElement.onloadedmetadata = () => {
-          this.videoElement!.play()
-            .then(() => resolve())
-            .catch(reject);
-        };
-      });
+      await videoElement.play();
+      if (generation !== this.generation) return false;
 
       const videoTrack = this.stream.getVideoTracks()[0];
       const settings = videoTrack.getSettings();
@@ -114,10 +119,13 @@ export class CameraManager {
 
       return true;
     } catch (err) {
-      this.isRunning = false;
+      if (generation !== this.generation) return false;
+      this.stopCamera();
       const error = err instanceof Error ? err : new Error(String(err));
       this.callbacks.onError?.(error);
       return false;
+    } finally {
+      if (generation === this.generation) this.startPending = false;
     }
   }
 
@@ -125,6 +133,12 @@ export class CameraManager {
    * Stop camera stream and release hardware
    */
   public stopCamera(): void {
+    this.generation++;
+    this.startPending = false;
+    this.lastMediaTime = -1;
+    this.frameCount = 0;
+    if (this.fpsTimer !== null) window.clearInterval(this.fpsTimer);
+    this.fpsTimer = null;
     this.isRunning = false;
     this.isProcessingFrame = false;
     if (this.backgroundIntervalId) {
@@ -157,69 +171,63 @@ export class CameraManager {
   }
 
   private startFrameLoop(): void {
-    const handleFrame = (now: number) => {
-      if (!this.isRunning || !this.videoElement) return;
-
-      this.frameCount++;
-      const elapsed = now - this.lastFpsUpdateTime;
-      if (elapsed >= 1000) {
-        this.currentFps = Math.round((this.frameCount * 1000) / elapsed);
-        this.frameCount = 0;
-        this.lastFpsUpdateTime = now;
-        this.diagnosticInfo.actualFps = this.currentFps;
-        this.notifyStatus();
-      }
-
-      // Guard against overlapping frame processing
-      if (!this.isProcessingFrame && this.videoElement.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
-        this.isProcessingFrame = true;
-        try {
-          this.callbacks.onFrame?.(this.videoElement, now);
-        } finally {
-          this.isProcessingFrame = false;
-        }
-      }
-
-      // Schedule next frame
-      if (this.isRunning && this.videoElement) {
-        if ('requestVideoFrameCallback' in this.videoElement) {
-          this.videoCallbackId = (this.videoElement as any).requestVideoFrameCallback((_: any, metadata: any) => {
-            handleFrame(metadata.expectedDisplayTime || performance.now());
-          });
-        } else {
-          this.animationFrameId = requestAnimationFrame(handleFrame);
-        }
+    const processFrame = (now: number, mediaTime: number) => {
+      const video = this.videoElement;
+      if (!this.isRunning || !video || this.isProcessingFrame || !this.callbacks.onFrame ||
+          video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || mediaTime === this.lastMediaTime) return;
+      this.lastMediaTime = mediaTime;
+      this.isProcessingFrame = true;
+      try {
+        this.callbacks.onFrame(video, now);
+        this.frameCount++;
+      } finally {
+        this.isProcessingFrame = false;
       }
     };
 
-    if (this.videoElement && 'requestVideoFrameCallback' in this.videoElement) {
-      this.videoCallbackId = (this.videoElement as any).requestVideoFrameCallback((_: any, metadata: any) => {
-        handleFrame(metadata.expectedDisplayTime || performance.now());
-      });
-    } else {
-      this.animationFrameId = requestAnimationFrame(handleFrame);
-    }
-
-    // Background tab throttling prevention:
-    // When the user focuses YouTube or India Today, Chrome throttles RAF down to 0 FPS.
-    // This watchdog timer continues triggering camera frame detection in the background.
-    this.visibilityHandler = () => {
-      if (document.hidden && this.isRunning) {
-        if (!this.backgroundIntervalId) {
-          this.backgroundIntervalId = setInterval(() => {
-            if (this.isRunning && this.videoElement) {
-              handleFrame(performance.now());
-            }
-          }, 33); // ~30 FPS background ticker
-        }
+    const scheduleForeground = () => {
+      const video = this.videoElement;
+      if (!this.isRunning || !video || document.hidden) return;
+      if (typeof video.requestVideoFrameCallback === 'function') {
+        this.videoCallbackId = video.requestVideoFrameCallback((now, metadata) => {
+          this.videoCallbackId = null;
+          if (document.hidden) return;
+          processFrame(now, metadata.mediaTime);
+          scheduleForeground();
+        });
       } else {
-        if (this.backgroundIntervalId) {
-          clearInterval(this.backgroundIntervalId);
-          this.backgroundIntervalId = null;
-        }
+        this.animationFrameId = requestAnimationFrame(now => {
+          this.animationFrameId = null;
+          if (document.hidden) return;
+          processFrame(now, video.currentTime);
+          scheduleForeground();
+        });
       }
     };
+
+    this.visibilityHandler = () => {
+      if (this.videoCallbackId !== null) this.videoElement?.cancelVideoFrameCallback(this.videoCallbackId);
+      if (this.animationFrameId !== null) cancelAnimationFrame(this.animationFrameId);
+      if (this.backgroundIntervalId !== null) clearInterval(this.backgroundIntervalId);
+      this.videoCallbackId = this.animationFrameId = this.backgroundIntervalId = null;
+      if (document.hidden) {
+        this.backgroundIntervalId = window.setInterval(() => {
+          const video = this.videoElement;
+          if (video) processFrame(performance.now(), video.currentTime);
+        }, 33);
+      } else scheduleForeground();
+    };
+
+    this.fpsTimer = window.setInterval(() => {
+      const now = performance.now();
+      this.currentFps = Math.round(this.frameCount * 1000 / (now - this.lastFpsUpdateTime));
+      this.frameCount = 0;
+      this.lastFpsUpdateTime = now;
+      this.diagnosticInfo.actualFps = this.currentFps;
+      this.notifyStatus();
+    }, 1000);
     document.addEventListener('visibilitychange', this.visibilityHandler);
+    this.visibilityHandler();
   }
 
   public updateVisionDiagnostics(

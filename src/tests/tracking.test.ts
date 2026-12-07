@@ -17,11 +17,17 @@ import { verticalInput } from '../eyeTracking/VerticalCalibration';
 import { applyGazeInversion, cameraOffsetToScreen, EyeTracker } from '../eyeTracking/EyeTracker';
 import { FaceLandmarkerService } from '../vision/FaceLandmarker';
 import { AdaptiveEyeRegionTracker } from '../vision/AdaptiveEyeRegionTracker';
+import { resizeResearchRgb } from '../vision/ResearchEyeInput';
 import { NormalizedLandmark, CalibrationResult, CalibrationSample, EyeFeatureVector, CentralBaselineData, TrackingConfigMode } from '../types/tracking';
 
 it('maps unmirrored camera offsets to screen left/right and preserves vertical direction', () => {
   expect(cameraOffsetToScreen({ x: -0.1, y: -0.2 })).toEqual({ x: 0.1, y: -0.2 });
   expect(cameraOffsetToScreen({ x: 0.1, y: 0.2 })).toEqual({ x: -0.1, y: 0.2 });
+});
+
+it('uses round-to-even for 8-bit research eye resize ties', () => {
+  const pixels = new Uint8Array([0, 1, 2, 1, 2, 3]);
+  expect([...resizeResearchRgb(pixels, 2, 1, 1, 1)]).toEqual([0, 2, 2]);
 });
 
 it('preserves the width-relative vertical signal when the lid span halves', () => {

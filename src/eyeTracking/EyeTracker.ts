@@ -15,6 +15,12 @@ import { GazeConfidence } from './GazeConfidence';
 import { OneEuroFilter2D } from '../interaction/OneEuroFilter';
 import { CoordinateManager } from '../calibration/CoordinateManager';
 
+export interface EyeFrameDiagnostics {
+  eyes: EyeLandmarks | null;
+  headPose: HeadPose | null;
+  overlay: ReturnType<typeof EyeFeatureExtractor.getDiagnosticOverlayData> | null;
+}
+
 export type GazeListener = (prediction: GazePrediction) => void;
 export interface GazePredictor {
   predict(
@@ -51,6 +57,7 @@ export class EyeTracker {
   private autoOffsetY: number = 0;
   private invertX: boolean = false;
   private invertY: boolean = false;
+  private latestFrameDiagnostics: EyeFrameDiagnostics = { eyes: null, headPose: null, overlay: null };
 
   constructor(
     gazeModel: GazeModel,
@@ -136,6 +143,8 @@ export class EyeTracker {
     const faceDetectionMs = Math.round((performance.now() - t0) * 10) / 10;
     const hasFace = !!(result && result.faceLandmarks && result.faceLandmarks.length > 0);
 
+    if (!hasFace) this.latestFrameDiagnostics = { eyes: null, headPose: null, overlay: null };
+
     const vp = CoordinateManager.getViewport();
     const defaultCenter = { x: vp.width / 2, y: vp.height / 2 };
 
@@ -180,6 +189,11 @@ export class EyeTracker {
     const tFv0 = performance.now();
     const eyeLandmarks = EyeFeatureExtractor.extractEyeLandmarks(landmarks);
     const featureVector = EyeFeatureExtractor.buildFeatureVector(landmarks, headPose, timestamp, eyeLandmarks);
+    this.latestFrameDiagnostics = {
+      eyes: eyeLandmarks,
+      headPose,
+      overlay: EyeFeatureExtractor.getDiagnosticOverlayData(landmarks),
+    };
     const featureExtractionMs = Math.round((performance.now() - tFv0) * 10) / 10;
 
     // 3. Update Adaptive Eye-Region Tracker (dual-view pipeline)
@@ -339,6 +353,11 @@ export class EyeTracker {
 
   public getLastPrediction(): GazePrediction | null {
     return this.lastPrediction;
+  }
+
+  /** Reuses the landmarks already detected for the current gaze frame. */
+  public getLatestFrameDiagnostics(): EyeFrameDiagnostics {
+    return this.latestFrameDiagnostics;
   }
 
   private notify(prediction: GazePrediction): void {

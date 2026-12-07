@@ -162,7 +162,7 @@ export class ExtensionBridge {
   /**
    * Synchronize dwell duration and interaction settings with the Chrome Extension
    */
-  public syncSettings(settings: { dwellTimeMs?: number; soundFeedback?: boolean }): void {
+  public syncSettings(settings: { dwellTimeMs?: number; soundFeedback?: boolean; hybridMouseGaze?: boolean }): void {
     if (typeof window !== 'undefined') {
       window.postMessage({ type: 'EYECONTROL_SETTINGS_SYNC', payload: settings }, window.location.origin);
     }

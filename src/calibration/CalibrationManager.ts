@@ -304,10 +304,10 @@ export class CalibrationManager {
       if (finalResult.passed) {
         if (!this.gazeModel.activateValidatedCalibration(finalResult)) throw new Error('Validated calibration could not be loaded.');
         this.step = 'completed';
-        this.statusMessage = `Calibration Passed! Validation Accuracy: ${finalResult.overallAccuracyPercentage}% (Mean Error: ${finalResult.meanValidationPixelError} px)`;
+        this.statusMessage = `Calibration passed. ${finalResult.targetMetrics.filter(target=>target.isHit).length}/${this.validationTargets.length} validation targets hit.`;
       } else {
         this.step = 'failed';
-        this.statusMessage = `Calibration needs adjustment (${finalResult.overallAccuracyPercentage}% accuracy, ${finalResult.meanValidationPixelError} px error). Please recalibrate.`;
+        this.statusMessage = `Calibration failed. ${finalResult.targetMetrics.filter(target=>target.isHit).length}/${this.validationTargets.length} validation targets hit.`;
       }
     } catch (err) {
       console.error('Validation computation error:', err);

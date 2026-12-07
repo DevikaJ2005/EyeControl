@@ -74,3 +74,28 @@ a:hover {
   outline: 3px solid #70dfb5;
   outline-offset: -4px;
 }
+.hybrid-mouse-gaze-active,
+.hybrid-mouse-gaze-active * {
+  cursor: none !important;
+}
+
+.hybrid-input-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  color: var(--text-primary);
+  font-weight: 650;
+}
+
+.hybrid-input-toggle input {
+  width: 20px;
+  height: 20px;
+  accent-color: #0088ff;
+}
+
+.hybrid-input-help {
+  margin: -6px 0 0;
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+}

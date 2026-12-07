@@ -19,6 +19,8 @@ interface CameraPreviewOverlayProps {
   adaptiveState?: AdaptiveEyeTrackingState | null;
   mode?: 'full' | 'thumbnail' | 'calibration';
   showFixationWarning?: boolean;
+  alignmentGuide?: boolean;
+  verticalDiagnostic?: boolean;
 }
 
 export const CameraPreviewOverlay: React.FC<CameraPreviewOverlayProps> = ({
@@ -28,6 +30,8 @@ export const CameraPreviewOverlay: React.FC<CameraPreviewOverlayProps> = ({
   adaptiveState,
   mode = 'thumbnail',
   showFixationWarning = false,
+  alignmentGuide = false,
+  verticalDiagnostic = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const leftEyeCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -43,19 +47,28 @@ export const CameraPreviewOverlay: React.FC<CameraPreviewOverlayProps> = ({
     }
   }, [mode]);
 
+  const previewState = useRef({overlayData, faceDetected:diagnosticInfo.faceDetected, adaptiveState});
+  previewState.current = {overlayData,faceDetected:diagnosticInfo.faceDetected,adaptiveState};
+
   // Render video feed + overlay decorations onto canvas
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !videoElement || videoElement.videoWidth === 0 || isCollapsed) return;
+    if (!canvas || !videoElement || isCollapsed) return;
 
     let animId: number;
+    let lastMediaTime = -1;
+    let lastPaint = -Infinity;
 
-    const render = () => {
-      if (!canvas || !videoElement || videoElement.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+    const render = (now: number) => {
+      if (videoElement.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ||
+          now-lastPaint < 66 || videoElement.currentTime === lastMediaTime) {
         animId = requestAnimationFrame(render);
         return;
       }
 
+      lastPaint = now;
+      lastMediaTime = videoElement.currentTime;
+      const {overlayData,faceDetected} = previewState.current;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
@@ -75,7 +88,7 @@ export const CameraPreviewOverlay: React.FC<CameraPreviewOverlayProps> = ({
       ctx.drawImage(videoElement, 0, 0, w, h);
 
       // 2. Draw annotations if face is detected
-      if (overlayData && diagnosticInfo.faceDetected) {
+      if (overlayData && faceDetected) {
         // Face bounding box
         const fb = overlayData.faceBox;
         ctx.strokeStyle = '#42685A';
@@ -112,6 +125,25 @@ export const CameraPreviewOverlay: React.FC<CameraPreviewOverlayProps> = ({
         ctx.beginPath();
         ctx.arc(overlayData.rightIris.x * w, overlayData.rightIris.y * h, 3.5, 0, 2 * Math.PI);
         ctx.fill();
+
+        if (alignmentGuide) {
+          const midpointX = (overlayData.leftIris.x + overlayData.rightIris.x) * w / 2;
+          const midpointY = (overlayData.leftIris.y + overlayData.rightIris.y) * h / 2;
+          ctx.save();
+          ctx.setLineDash([6, 5]);
+          ctx.strokeStyle = '#F3D37A';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(Math.min(overlayData.leftIris.x, overlayData.rightIris.x) * w - 18, midpointY);
+          ctx.lineTo(Math.max(overlayData.leftIris.x, overlayData.rightIris.x) * w + 18, midpointY);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = '#F3D37A';
+          ctx.beginPath();
+          ctx.arc(midpointX, midpointY, 5, 0, 2 * Math.PI);
+          ctx.fill();
+          ctx.restore();
+        }
       }
 
       ctx.restore();
@@ -123,32 +155,40 @@ export const CameraPreviewOverlay: React.FC<CameraPreviewOverlayProps> = ({
     return () => {
       cancelAnimationFrame(animId);
     };
-  }, [videoElement, overlayData, diagnosticInfo.faceDetected, isMirrored, isCollapsed]);
+  }, [videoElement, isMirrored, isCollapsed, alignmentGuide]);
 
   // Render enlarged eye crops when enabled
   useEffect(() => {
-    if (isCollapsed || !showEyeCrops || !videoElement || !adaptiveState) return;
+    if (isCollapsed || !showEyeCrops || !videoElement) return;
 
     let animId: number;
-    const renderCrops = () => {
+    let lastMediaTime = -1;
+    let lastPaint = -Infinity;
+    const renderCrops = (now: number) => {
+      const {adaptiveState} = previewState.current;
       if (
         leftEyeCanvasRef.current &&
         rightEyeCanvasRef.current &&
-        videoElement.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
+        adaptiveState && videoElement.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+        now-lastPaint >= 66 && videoElement.currentTime !== lastMediaTime
       ) {
+        lastPaint = now;
+        lastMediaTime = videoElement.currentTime;
         AdaptiveEyeRegionTracker.renderEyeCropToCanvas(
           leftEyeCanvasRef.current,
           videoElement,
           adaptiveState.leftEyeROI,
           true,
-          isMirrored
+          isMirrored,
+          verticalDiagnostic
         );
         AdaptiveEyeRegionTracker.renderEyeCropToCanvas(
           rightEyeCanvasRef.current,
           videoElement,
           adaptiveState.rightEyeROI,
           false,
-          isMirrored
+          isMirrored,
+          verticalDiagnostic
         );
       }
       animId = requestAnimationFrame(renderCrops);
@@ -156,7 +196,7 @@ export const CameraPreviewOverlay: React.FC<CameraPreviewOverlayProps> = ({
 
     animId = requestAnimationFrame(renderCrops);
     return () => cancelAnimationFrame(animId);
-  }, [videoElement, adaptiveState, isMirrored, isCollapsed, showEyeCrops]);
+  }, [videoElement, isMirrored, isCollapsed, showEyeCrops, verticalDiagnostic]);
 
   const canvasWidth = mode === 'full' ? 440 : 220;
   const canvasHeight = mode === 'full' ? 330 : 165;

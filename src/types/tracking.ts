@@ -43,6 +43,7 @@ export interface EyeRegionROI {
   isReliable: boolean;
   openness: number;
   irisCenter: Point2D; // Normalized [0..1] in camera frame
+  rawIrisCenter?: Point2D; // Direct MediaPipe center landmark, for diagnostics
   innerCorner: Point2D;
   outerCorner: Point2D;
   upperLid: Point2D;
@@ -122,6 +123,8 @@ export interface NormalizedLandmark {
 
 export interface EyeLandmarks {
   hasReliableIrisGeometry?: boolean;
+  leftIrisReliable?: boolean;
+  rightIrisReliable?: boolean;
   // Left eye
   leftIrisCenter: Point2D;
   leftInnerCorner: Point2D;
@@ -132,6 +135,7 @@ export interface EyeLandmarks {
   leftEyeHeight: number;
   leftOpenness: number; // height / width ratio
   leftNormalizedIris: Point2D; // Iris position relative to eye bounding box [0..1]
+  leftCornerRelativeVertical?: number; // Signed iris Y from eye-corner midpoint, divided by eye width
 
   // Right eye
   rightIrisCenter: Point2D;
@@ -143,6 +147,7 @@ export interface EyeLandmarks {
   rightEyeHeight: number;
   rightOpenness: number;
   rightNormalizedIris: Point2D;
+  rightCornerRelativeVertical?: number;
 
   // Inter-pupillary distance normalized by face width
   normalizedIpd: number;
@@ -255,6 +260,7 @@ export interface CalibrationResult {
   meanValidationPixelError: number;
   medianValidationPixelError: number;
   maxValidationPixelError: number;
+  frameValidation?: { frames: number; mean: number; median: number; p90: number; max: number; x: number; y: number; jitter: number | null };
   overallAccuracyPercentage: number;
   trackingLossPercentage: number;
   targetMetrics: ValidationMetric[];
@@ -309,6 +315,7 @@ export interface UserAccessibilitySettings {
   gazeGrid?: 'adaptive' | '2x2' | '3x2' | '3x3' | '4x4';
   gazeGridAnchor?: boolean;
   gazeGridDebug?: boolean;
+  hybridMouseGaze?: boolean;
   inputMode: InputMode;
   trackingConfig?: TrackingConfigMode;
   dwellDurationMs: number;

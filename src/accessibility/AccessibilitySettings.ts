@@ -9,6 +9,7 @@ import { CalibrationStorage } from '../storage/CalibrationStorage';
 
 export const DEFAULT_SETTINGS: UserAccessibilitySettings = {
   inputMode: 'eye',
+  hybridMouseGaze: false,
   dwellDurationMs: 1000,
   selectionMethod: 'hybrid',
   blinkDurationMs: 550,

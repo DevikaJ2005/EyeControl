@@ -183,7 +183,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
         resolution: `${diagnosticInfo.width}x${diagnosticInfo.height}`,
         fps: diagnosticInfo.actualFps,
         configuredFrameRate: diagnosticInfo.configuredFrameRate,
-        fpsMeasurement: 'Camera loop callback rate, including time spent processing; sensor frame rate is separate.',
+        fpsMeasurement: 'Unique video frames dispatched and processed per second. Configured camera FPS is separate.',
       },
       calibrationResult: calibState.result,
     };
@@ -595,19 +595,19 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                   <div style={{ backgroundColor: 'var(--surface)', padding: '12px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)' }}>
                     <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Validation targets hit</div>
                     <div style={{ fontSize: '1.4rem', fontWeight: 700, color: calibState.result.passed ? '#42685A' : '#A75B51' }}>
-                      {calibState.result.overallAccuracyPercentage}%
+                      {calibState.result.targetMetrics.filter(target=>target.isHit).length}/{calibState.result.targetMetrics.length}
                     </div>
                   </div>
 
                   <div style={{ backgroundColor: 'var(--surface)', padding: '12px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)' }}>
-                    <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Mean Error</div>
+                    <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Mean target-centroid error</div>
                     <div style={{ fontSize: '1.4rem', fontWeight: 700, color: 'var(--text-primary)' }}>
                       {calibState.result.meanValidationPixelError} px
                     </div>
                   </div>
 
                   <div style={{ backgroundColor: 'var(--surface)', padding: '12px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)' }}>
-                    <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Median Error</div>
+                    <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Median target-centroid error</div>
                     <div style={{ fontSize: '1.4rem', fontWeight: 700, color: 'var(--text-primary)' }}>
                       {calibState.result.medianValidationPixelError} px
                     </div>
@@ -620,6 +620,14 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                     </div>
                   </div>
                 </div>
+                {calibState.result.frameValidation ? <p>
+                  {calibState.result.frameValidation.frames} validation frames ·
+                  {' '}mean {calibState.result.frameValidation.mean.toFixed(1)} px · median {calibState.result.frameValidation.median.toFixed(1)} px ·
+                  {' '}P90 {calibState.result.frameValidation.p90.toFixed(1)} px · max {calibState.result.frameValidation.max.toFixed(1)} px<br/>
+                  Mean absolute X {calibState.result.frameValidation.x.toFixed(1)} px · Y {calibState.result.frameValidation.y.toFixed(1)} px ·
+                  {' '}median stationary step {calibState.result.frameValidation.jitter?.toFixed(1) ?? 'unavailable'} px
+                </p> : <p>Per-frame errors are unavailable in this saved result.</p>}
+                <p>{diagnosticInfo.actualFps} processed FPS. Practical selection success is measured in the separate target trial.</p>
 
                 {/* Per-Region Targets Table */}
                 <div style={{ overflowX: 'auto' }}>

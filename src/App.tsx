@@ -7,12 +7,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CameraManager } from './camera/CameraManager';
 import { CameraDiagnostics } from './camera/CameraDiagnostics';
+import { CameraAlignmentAnalyzer, CameraAlignmentState } from './camera/CameraAlignmentAnalyzer';
 import { FaceLandmarkerService } from './vision/FaceLandmarker';
 import { GazeModel } from './eyeTracking/GazeModel';
 import { EyeTracker } from './eyeTracking/EyeTracker';
 import { HeadTracker } from './headTracking/HeadTracker';
 import { CalibrationManager } from './calibration/CalibrationManager';
 import { SelectionManager } from './interaction/SelectionManager';
+import { HybridInputController, HybridInputSnapshot } from './interaction/HybridInputController';
 import { TrackingStateManager } from './interaction/TrackingStateManager';
 import { AccessibilityManager, DEFAULT_SETTINGS } from './accessibility/AccessibilitySettings';
 import { CalibrationStorage, eyeCalibrationContext, eyeCalibrationKey } from './storage/CalibrationStorage';
@@ -26,6 +28,8 @@ import {
   CalibrationResult,
   AdaptiveEyeTrackingState,
   TrackingConfigMode,
+  EyeLandmarks,
+  HeadPose,
 } from './types/tracking';
 
 // UI Components & Pages
@@ -38,6 +42,7 @@ import { TrackingRecoveryBanner } from './components/TrackingRecoveryBanner';
 import { TrackingAcousticFeedback } from './services/TrackingAcousticFeedback';
 import { ExtensionBridge } from './services/ExtensionBridge';
 import { SosModal } from './components/SosModal';
+import { CameraAlignmentAssistant } from './components/CameraAlignmentAssistant';
 
 import { SetupPage } from './pages/SetupPage';
 import { CalibrationPage } from './pages/CalibrationPage';
@@ -59,8 +64,19 @@ export const App: React.FC = () => {
   settingsRef.current = settings;
 
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isAlignmentOpen, setIsAlignmentOpen] = useState(false);
+  const [cameraAlignment, setCameraAlignment] = useState<CameraAlignmentState | null>(null);
+  const [alignmentDriftWarning, setAlignmentDriftWarning] = useState(false);
+  const alignmentDriftSinceRef = useRef<number | null>(null);
+  const alignmentAnalyzerRef = useRef(new CameraAlignmentAnalyzer());
   const [isResting, setIsResting] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
+  const hybridInputRef = useRef(new HybridInputController());
+  const lastPhysicalPointerRef = useRef<{x:number;y:number} | null>(null);
+  const lastPhysicalPointerAtRef = useRef(-Infinity);
+  const currentPredictionRef = useRef<GazePrediction | null>(null);
+  const mouseDwellPausedRef = useRef(true);
+  const [hybridInput, setHybridInput] = useState<HybridInputSnapshot>(() => hybridInputRef.current.snapshot());
 
   // Vision & Tracking Diagnostics State
   const [diagnosticInfo, setDiagnosticInfo] = useState<CameraDiagnosticInfo>({
@@ -76,6 +92,7 @@ export const App: React.FC = () => {
   });
 
   const [currentPrediction, setCurrentPrediction] = useState<GazePrediction | null>(null);
+  currentPredictionRef.current = currentPrediction;
   const [eyeCalibrationActive, setEyeCalibrationActive] = useState(false);
   const [calibrationResult, setCalibrationResult] = useState<CalibrationResult | null>(null);
   const [overlayData, setOverlayData] = useState<EyeDiagnosticData | null>(null);
@@ -108,6 +125,79 @@ export const App: React.FC = () => {
   const calibrationManagerRef = useRef<CalibrationManager | null>(null);
   const hiddenVideoRef = useRef<HTMLVideoElement>(null);
 
+  const updateCameraAlignment = (video: HTMLVideoElement, eyes: EyeLandmarks | null, pose: HeadPose | null, overlay: EyeDiagnosticData | null, lighting: 'good' | 'low' | 'harsh' | 'unknown', timestamp: number) => {
+    const state = alignmentAnalyzerRef.current.evaluate({
+      eyes, pose, faceBox: overlay?.faceBox ?? null,
+      width: video.videoWidth || 640, height: video.videoHeight || 480,
+      lighting, sharpness: CameraDiagnostics.getSharpness(), timestamp,
+    });
+    setCameraAlignment(state);
+    try {
+      const activeCamera = cameraManagerRef.current?.getDiagnosticInfo() ?? diagnosticInfo;
+      const saved = localStorage.getItem(`eyecontrol-alignment:${activeCamera.deviceId || 'default'}`) ?? localStorage.getItem('eyecontrol-alignment:last');
+      const reference = saved ? JSON.parse(saved) as { cameraId?: string; x: number; y: number; scale: number; pitch: number; yaw: number; roll: number; width: number; height: number } : null;
+      const poorTracking = state.leftEye === 'poor' || state.rightEye === 'poor';
+      const changed = !!reference && (reference.cameraId !== undefined && reference.cameraId !== activeCamera.deviceId || poorTracking || (!!state.faceCenter && state.pitchDeg !== null && state.yawDeg !== null && state.rollDeg !== null && (
+        Math.abs(state.faceCenter.x - reference.x) > .16 || Math.abs(state.faceCenter.y - reference.y) > .16 ||
+        Math.abs(state.faceWidth - reference.scale) / Math.max(reference.scale, .01) > .30 ||
+        Math.abs(state.pitchDeg - reference.pitch) > 20 || Math.abs(state.yawDeg - reference.yaw) > 20 ||
+        Math.abs(state.rollDeg - reference.roll) > 22 || video.videoWidth !== reference.width || video.videoHeight !== reference.height
+      )));
+      if (changed) {
+        alignmentDriftSinceRef.current ??= timestamp;
+        if (timestamp - alignmentDriftSinceRef.current >= 10000) setAlignmentDriftWarning(true);
+      } else {
+        alignmentDriftSinceRef.current = null;
+        setAlignmentDriftWarning(false);
+      }
+    } catch { /* Local reference is optional and never affects tracking. */ }
+  };
+
+  useEffect(() => {
+    const notePointer = (event: PointerEvent) => {
+      if (event.pointerType && event.pointerType !== 'mouse') return;
+      const point = {x:event.clientX,y:event.clientY};
+      lastPhysicalPointerRef.current = point;
+      lastPhysicalPointerAtRef.current = performance.now();
+      if (!settingsRef.current.hybridMouseGaze) return;
+      const selectionManager = SelectionManager.getInstance();
+      if (event.type === 'pointerdown') {
+        mouseDwellPausedRef.current = true;
+        selectionManager.cancel();
+      } else {
+        mouseDwellPausedRef.current = false;
+        setHybridInput(hybridInputRef.current.noteMouse(point, lastPhysicalPointerAtRef.current));
+        selectionManager.updateMouse(point, lastPhysicalPointerAtRef.current);
+      }
+      ExtensionBridge.getInstance().sendGazePoint(0, 0, 0);
+    };
+    window.addEventListener('pointermove', notePointer, true);
+    window.addEventListener('pointerdown', notePointer, true);
+    return () => {
+      window.removeEventListener('pointermove', notePointer, true);
+      window.removeEventListener('pointerdown', notePointer, true);
+    };
+  }, []);
+
+  useEffect(() => {
+    let frame = 0;
+    let lastDwellTick = 0;
+    const updateMouseDwell = (now: number) => {
+      if (now-lastDwellTick >= 40) {
+        lastDwellTick = now;
+        const snapshot = hybridInputRef.current.snapshot(now);
+        const point = lastPhysicalPointerRef.current;
+        if (settingsRef.current.hybridMouseGaze && snapshot.source === 'mouse' &&
+            !mouseDwellPausedRef.current && point && document.hasFocus() && !document.hidden) {
+          SelectionManager.getInstance().updateMouse(point, now);
+        }
+      }
+      frame = window.requestAnimationFrame(updateMouseDwell);
+    };
+    frame = window.requestAnimationFrame(updateMouseDwell);
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
+
   // Initialize engine once on mount
   useEffect(() => {
     // 1. Gaze Model & Trackers
@@ -136,6 +226,18 @@ export const App: React.FC = () => {
         now-prediction.timestamp > 220 || prediction.timestamp-now > 100) {
         cancelLocalInteraction();
         return;
+      }
+      if (settingsRef.current.hybridMouseGaze) {
+        const hybrid = hybridInputRef.current.noteGaze(
+          {x:prediction.filteredX,y:prediction.filteredY},
+          prediction.confidence.isReliable || prediction.confidence.canConfirmBlink === true,
+          now,
+        );
+        setHybridInput(hybrid);
+        if (!hybrid.allowsGazeActions) {
+          if (hybrid.source !== 'mouse') cancelLocalInteraction();
+          return;
+        }
       }
       if (now-lastLocalFrame > 250) selectionManager.cancel();
       lastLocalFrame = now;
@@ -197,6 +299,7 @@ export const App: React.FC = () => {
             if (result && result.faceLandmarks && result.faceLandmarks[0]) {
               const landmarks = result.faceLandmarks[0];
               const diag = EyeFeatureExtractor.getDiagnosticOverlayData(landmarks);
+              CameraDiagnostics.setFaceRegion(diag?.faceBox ?? null);
               setOverlayData(diag);
 
               const matrix = result.facialTransformationMatrixes?.[0]?.data;
@@ -230,6 +333,7 @@ export const App: React.FC = () => {
                 calibrationManager.processFeatureVector(fv, window.innerWidth, window.innerHeight, isStable);
               } else calibrationManager.markUnavailable('invalid eye geometry');
             } else {
+              CameraDiagnostics.setFaceRegion(null);
               calibrationManager.markUnavailable('face unavailable');
               setOverlayData(null);
               eyeTracker.getAdaptiveTracker().processFrame(null, null, video.videoWidth || 640, video.videoHeight || 480);
@@ -239,6 +343,10 @@ export const App: React.FC = () => {
           } else {
             // Normal eye gaze tracking
             const pred = eyeTracker.processFrame(video, timestamp);
+            const frameDiagnostics = eyeTracker.getLatestFrameDiagnostics();
+            CameraDiagnostics.setFaceRegion(frameDiagnostics.overlay?.faceBox ?? null);
+            setOverlayData(frameDiagnostics.overlay);
+            updateCameraAlignment(video, frameDiagnostics.eyes, frameDiagnostics.headPose, frameDiagnostics.overlay, lighting, timestamp);
             if (pred) {
               setCurrentPrediction(pred);
               const adState = eyeTracker.getAdaptiveTracker().getState();
@@ -260,14 +368,16 @@ export const App: React.FC = () => {
               // calibration/confidence/recovery checks) and stream to extension ONLY when reliable.
               handleLocalPrediction(pred);
 
-              if (pred.confidence.isReliable && !pred.confidence.isBlinking) {
+              const hybridAllowsActions = !settingsRef.current.hybridMouseGaze || hybridInputRef.current.snapshot().allowsGazeActions;
+              if (pred.confidence.isReliable && !pred.confidence.isBlinking && hybridAllowsActions) {
                 ExtensionBridge.getInstance().sendGazePoint(
                   pred.filteredX,
                   pred.filteredY,
                   pred.confidence.confidence
                 );
               } else {
-                ExtensionBridge.getInstance().sendGazePoint(0, 0, 0, pred.confidence.canConfirmBlink === true);
+                ExtensionBridge.getInstance().sendGazePoint(0, 0, 0,
+                  hybridAllowsActions && pred.confidence.canConfirmBlink === true);
               }
             }
           }
@@ -275,8 +385,15 @@ export const App: React.FC = () => {
           // Head tracking mode
           const result = FaceLandmarkerService.getInstance().detectVideoFrame(video, timestamp);
           if (result && result.faceLandmarks && result.faceLandmarks[0]) {
-            const diag = EyeFeatureExtractor.getDiagnosticOverlayData(result.faceLandmarks[0]);
+            const landmarks = result.faceLandmarks[0];
+            const diag = EyeFeatureExtractor.getDiagnosticOverlayData(landmarks);
+            CameraDiagnostics.setFaceRegion(diag?.faceBox ?? null);
             setOverlayData(diag);
+            const pose = HeadPoseEstimator.estimate(landmarks, result.facialTransformationMatrixes?.[0]?.data);
+            updateCameraAlignment(video, EyeFeatureExtractor.extractEyeLandmarks(landmarks), pose, diag, lighting, timestamp);
+          } else {
+            CameraDiagnostics.setFaceRegion(null);
+            updateCameraAlignment(video, null, null, null, lighting, timestamp);
           }
 
           const pred = headTracker.processFrame(video, timestamp);
@@ -296,7 +413,8 @@ export const App: React.FC = () => {
             );
             // Update selection engine with head pointer point (safety-gated inside SelectionManager)
             handleLocalPrediction(pred);
-            if (pred.confidence.isReliable) {
+            const hybridAllowsActions = !settingsRef.current.hybridMouseGaze || hybridInputRef.current.snapshot().allowsGazeActions;
+            if (pred.confidence.isReliable && hybridAllowsActions) {
               ExtensionBridge.getInstance().sendGazePoint(
                 pred.filteredX,
                 pred.filteredY,
@@ -323,7 +441,9 @@ export const App: React.FC = () => {
     window.addEventListener('resize', onResize);
 
     // 3. Load saved settings & calibration from IndexedDB
+    let pendingCameraStart: (()=>void) | undefined;
     AccessibilityManager.getInstance().initialize().then((loadedSettings) => {
+      if (disposed) return;
       setSettings(loadedSettings);
       selectionManager.getDwellEngine().setDwellDuration(loadedSettings.dwellDurationMs);
       selectionManager.setSelectionMethod(loadedSettings.selectionMethod ?? 'hybrid');
@@ -332,7 +452,17 @@ export const App: React.FC = () => {
       ExtensionBridge.getInstance().syncSettings({
         dwellTimeMs: loadedSettings.dwellDurationMs,
         soundFeedback: loadedSettings.soundFeedback,
+        hybridMouseGaze: loadedSettings.hybridMouseGaze === true,
       });
+      const now = performance.now();
+      const recentMouse = now-lastPhysicalPointerAtRef.current < 2000;
+      const prediction = currentPredictionRef.current;
+      const reliableGaze = !!prediction?.confidence.isReliable && now-prediction.timestamp <= 300;
+      const initialPoint = recentMouse ? lastPhysicalPointerRef.current : reliableGaze && prediction
+        ? {x:prediction.filteredX,y:prediction.filteredY} : null;
+      setHybridInput(hybridInputRef.current.setEnabled(loadedSettings.hybridMouseGaze === true, now, initialPoint,
+        recentMouse ? 'mouse' : reliableGaze ? 'gaze' : 'idle'));
+      mouseDwellPausedRef.current = true;
       headTracker.setSensitivity(loadedSettings.headSensitivity);
       eyeTracker.setInvertX(!!loadedSettings.invertGazeX);
       eyeTracker.setInvertY(!!loadedSettings.invertGazeY);
@@ -342,16 +472,16 @@ export const App: React.FC = () => {
 
       // Load saved head neutral
       CalibrationStorage.loadHeadNeutral().then((savedHead) => {
-        if (savedHead) {
+        if (!disposed && savedHead) {
           headTracker.setNeutralPose(savedHead);
           TrackingStateManager.getInstance().setHasCalibratedHead(true);
         }
       });
       // Auto-start camera with persistent video element for immediate hands-free control
       const tryStartCamera = () => {
-        if (hiddenVideoRef.current && cameraManager && !cameraManager.getIsRunning()) {
+        if (!disposed && hiddenVideoRef.current && !cameraManager.getIsRunning()) {
           cameraManager.startCamera(hiddenVideoRef.current).then((started) => {
-            if (started) {
+            if (!disposed && started) {
               if (loadedSettings.inputMode === 'head') {
                 headTracker.start();
               } else {
@@ -365,6 +495,7 @@ export const App: React.FC = () => {
       };
 
       tryStartCamera();
+      pendingCameraStart = tryStartCamera;
 
       // Fallback listener for browsers requiring user gesture for camera/video playback
       window.addEventListener('pointerdown', tryStartCamera, { once: true });
@@ -388,6 +519,10 @@ export const App: React.FC = () => {
       document.removeEventListener('visibilitychange', cancelLocalInteraction);
       releaseOwnershipListener();
       releaseCalibrationListener();
+      if (pendingCameraStart) {
+        window.removeEventListener('pointerdown',pendingCameraStart);
+        window.removeEventListener('keydown',pendingCameraStart);
+      }
       cameraManager.stopCamera();
     };
   }, []);
@@ -412,6 +547,21 @@ export const App: React.FC = () => {
   };
 
   const handleUpdateSettings = (updates: Partial<UserAccessibilitySettings>) => {
+    if (updates.hybridMouseGaze !== undefined) {
+      const enabled = updates.hybridMouseGaze;
+      const now = performance.now();
+      const recentMouse = now-lastPhysicalPointerAtRef.current < 2000;
+      const prediction = currentPredictionRef.current;
+      const reliableGaze = !!prediction?.confidence.isReliable && now-prediction.timestamp <= 300;
+      const initialPoint = recentMouse ? lastPhysicalPointerRef.current : reliableGaze && prediction
+        ? {x:prediction.filteredX,y:prediction.filteredY} : null;
+      setHybridInput(hybridInputRef.current.setEnabled(enabled, now, initialPoint,
+        enabled ? recentMouse ? 'mouse' : reliableGaze ? 'gaze' : 'idle' : 'idle'));
+      mouseDwellPausedRef.current = true;
+      SelectionManager.getInstance().cancel();
+      ExtensionBridge.getInstance().syncSettings({hybridMouseGaze:enabled});
+      if (enabled) ExtensionBridge.getInstance().sendGazePoint(0, 0, 0);
+    }
     setSettings((prev) => {
       const next = { ...prev, ...updates };
       AccessibilityManager.getInstance().updateSettings(updates);
@@ -446,6 +596,21 @@ export const App: React.FC = () => {
       if (inputMode === 'eye' && calibration?.passed) {
         eyeTrackerRef.current?.setCentralBaseline(gazeModelRef.current.getCentralBaseline());
         TrackingStateManager.getInstance().setHasCalibratedEye(true);
+        const state = cameraAlignment;
+        if (state?.faceCenter && state.pitchDeg !== null && state.yawDeg !== null && state.rollDeg !== null) {
+          try {
+            const alignmentReference = {
+            cameraId: diagnosticInfo.deviceId,
+            x: state.faceCenter.x, y: state.faceCenter.y, scale: state.faceWidth,
+            pitch: state.pitchDeg, yaw: state.yawDeg, roll: state.rollDeg,
+            width: diagnosticInfo.width, height: diagnosticInfo.height,
+            };
+            const serialized = JSON.stringify(alignmentReference);
+            localStorage.setItem(`eyecontrol-alignment:${diagnosticInfo.deviceId || 'default'}`, serialized);
+            localStorage.setItem('eyecontrol-alignment:last', serialized);
+          } catch { /* Reference storage is best-effort only. */ }
+          setAlignmentDriftWarning(false);
+        }
       }
     }
     // Start tracking in eye or head tracker
@@ -454,10 +619,11 @@ export const App: React.FC = () => {
     } else {
       headTrackerRef.current?.start();
     }
-  }, []);
+  }, [cameraAlignment, diagnosticInfo.deviceId, diagnosticInfo.height, diagnosticInfo.width]);
 
   return (
     <div
+      className={settings.hybridMouseGaze ? 'hybrid-mouse-gaze-active' : undefined}
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -520,7 +686,7 @@ export const App: React.FC = () => {
               eyeTrackerRef.current?.stop();
               headTrackerRef.current?.stop();
             }}
-            onProceedToCalibration={() => setCurrentPage('calibration')}
+            onProceedToCalibration={() => { setIsAlignmentOpen(true); }}
             onSkipToHome={() => setCurrentPage('home')}
           />
         )}
@@ -608,6 +774,10 @@ export const App: React.FC = () => {
         isPaused={isPaused || eyeCalibrationActive}
       />
 
+      {alignmentDriftWarning && !isAlignmentOpen && <button type="button" onClick={() => setIsAlignmentOpen(true)} style={{ position: 'fixed', top: 72, left: '50%', transform: 'translateX(-50%)', zIndex: 900, maxWidth: 'min(90vw, 620px)', padding: '10px 14px', borderRadius: 12, border: '1px solid #c79543', background: '#fff7e8', color: '#61440e', boxShadow: '0 4px 18px #0002' }}>
+        Camera position or tracking conditions have changed for a while. Check positioning if gaze feels inaccurate.
+      </button>}
+
       {/* Rest Mode Fullscreen Overlay with Hands-Free Wake Up Dwell Button & SOS */}
       <RestModeOverlay
         isOpen={isResting}
@@ -624,6 +794,7 @@ export const App: React.FC = () => {
         grid={settings.gazeGrid}
         anchor={settings.gazeGridAnchor}
         debugGrid={settings.gazeGridDebug}
+        hybrid={hybridInput}
       />
 
       {/* Accessible Settings Drawer */}
@@ -636,6 +807,7 @@ export const App: React.FC = () => {
         settings={settings}
         onUpdateSettings={handleUpdateSettings}
         onNavigateRecalibrate={() => setCurrentPage('calibration')}
+        onCheckCameraAlignment={() => { setIsSettingsOpen(false); setIsAlignmentOpen(true); }}
         onCalibrationsDeleted={() => {
           gazeModelRef.current?.invalidateCalibration();
           SelectionManager.getInstance().cancel();
@@ -644,6 +816,27 @@ export const App: React.FC = () => {
           setCurrentPage('setup');
         }}
       />
+
+      {isAlignmentOpen && <CameraAlignmentAssistant
+        video={cameraManagerRef.current?.getVideoElement() ?? hiddenVideoRef.current}
+        diagnosticInfo={diagnosticInfo}
+        overlay={overlayData}
+        adaptiveState={adaptiveState}
+        alignment={cameraAlignment}
+        onClose={() => setIsAlignmentOpen(false)}
+        onStartCamera={async () => {
+          const manager = cameraManagerRef.current;
+          const video = hiddenVideoRef.current;
+          if (!manager || !video) return false;
+          const started = manager.getIsRunning() || await manager.startCamera(video);
+          if (started) {
+            if (settingsRef.current.inputMode === 'eye') eyeTrackerRef.current?.start();
+            else headTrackerRef.current?.start();
+          }
+          return started;
+        }}
+        onContinue={() => { alignmentAnalyzerRef.current.reset(); setIsAlignmentOpen(false); setCurrentPage('calibration'); }}
+      />}
 
       {/* Technical Diagnostics Panel */}
       <DiagnosticPanel

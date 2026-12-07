@@ -12,6 +12,7 @@ export class FaceLandmarkerService {
   private isInitializing: boolean = false;
   private isReady: boolean = false;
   private lastVideoTime: number = -1;
+  private lastInput?: { video: HTMLVideoElement; timestamp: number; result: FaceLandmarkerResult };
 
   public static getInstance(): FaceLandmarkerService {
     if (!FaceLandmarkerService.instance) {
@@ -43,7 +44,7 @@ export class FaceLandmarkerService {
           },
           runningMode: 'VIDEO',
           numFaces: 1,
-          outputFaceBlendshapes: true,
+          outputFaceBlendshapes: false,
           outputFacialTransformationMatrixes: true,
         });
       } catch (gpuError) {
@@ -55,7 +56,7 @@ export class FaceLandmarkerService {
           },
           runningMode: 'VIDEO',
           numFaces: 1,
-          outputFaceBlendshapes: true,
+          outputFaceBlendshapes: false,
           outputFacialTransformationMatrixes: true,
         });
       }
@@ -77,13 +78,16 @@ export class FaceLandmarkerService {
   public detectVideoFrame(video: HTMLVideoElement, timestampMs: number): FaceLandmarkerResult | null {
     if (!this.landmarker || !this.isReady) return null;
     if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return null;
+    if (this.lastInput?.video === video && this.lastInput.timestamp === timestampMs) return this.lastInput.result;
 
     // MediaPipe requires strictly increasing timestamps
     const frameTimestamp = Math.max(timestampMs, this.lastVideoTime + 1);
     this.lastVideoTime = frameTimestamp;
 
     try {
-      return this.landmarker.detectForVideo(video, frameTimestamp);
+      const result = this.landmarker.detectForVideo(video, frameTimestamp);
+      this.lastInput = {video,timestamp:timestampMs,result};
+      return result;
     } catch (err) {
       console.warn('MediaPipe detectForVideo error:', err);
       return null;
@@ -100,6 +104,7 @@ export class FaceLandmarkerService {
       this.landmarker = null;
     }
     this.isReady = false;
+    this.lastInput = undefined;
     this.isInitializing = false;
   }
 }

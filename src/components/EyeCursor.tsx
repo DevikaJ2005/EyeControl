@@ -8,9 +8,10 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
-import { GazePrediction, UserAccessibilitySettings } from '../types/tracking';
+import { GazePrediction, Point2D, UserAccessibilitySettings } from '../types/tracking';
 import { SelectionManager } from '../interaction/SelectionManager';
 import { DwellProgressUpdate } from '../interaction/DwellEngine';
+import type { HybridInputSnapshot } from '../interaction/HybridInputController';
 
 interface EyeCursorProps {
   prediction: GazePrediction | null;
@@ -20,6 +21,7 @@ interface EyeCursorProps {
   grid?: UserAccessibilitySettings['gazeGrid'];
   anchor?: boolean;
   debugGrid?: boolean;
+  hybrid?: HybridInputSnapshot;
 }
 
 export const EyeCursor: React.FC<EyeCursorProps> = ({
@@ -30,8 +32,10 @@ export const EyeCursor: React.FC<EyeCursorProps> = ({
   grid = 'adaptive',
   anchor = false,
   debugGrid = false,
+  hybrid,
 }) => {
   const [dwellProgress, setDwellProgress] = useState(0);
+  const [expiredFrame, setExpiredFrame] = useState<number>();
   const heldCell = useRef<{col:number; row:number; layout:string}>();
 
   useEffect(() => {
@@ -42,7 +46,35 @@ export const EyeCursor: React.FC<EyeCursorProps> = ({
     return () => unsub();
   }, []);
 
-  if (isResting || isPaused || !prediction) {
+  useEffect(()=>{
+    if (!prediction) return;
+    const {timestamp} = prediction;
+    const timer = window.setTimeout(()=>setExpiredFrame(timestamp),
+      Math.max(0,300-(performance.now()-timestamp)));
+    return ()=>window.clearTimeout(timer);
+  },[prediction?.timestamp]);
+
+  if (hybrid?.enabled) {
+    const point: Point2D | null = hybrid.point;
+    if (!point || hybrid.source === 'idle' || (hybrid.source !== 'mouse' && (isResting || isPaused))) return null;
+    const showProgress = (hybrid.source === 'gaze' || hybrid.source === 'mouse') && dwellProgress > 0;
+    return <div aria-hidden="true" data-testid="unified-input-cursor" data-input-source={hybrid.source}
+      style={{ position:'fixed', left:point.x, top:point.y, width:42, height:42, transform:'translate(-50%, -50%)', pointerEvents:'none', zIndex:9999,
+        transition:hybrid.source === 'handoff' ? 'left 40ms linear, top 40ms linear' : 'none' }}>
+      <div style={{position:'absolute',inset:3,borderRadius:'50%',border:showProgress?'3px solid #0088FF':'2px solid rgba(255,255,255,.9)',
+        background:showProgress?'rgba(0,136,255,.22)':'rgba(0,136,255,.1)',boxShadow:showProgress?'0 0 20px rgba(0,136,255,.95)':'0 0 10px rgba(0,136,255,.55)'}} />
+      <div style={{position:'absolute',left:'50%',top:'50%',width:showProgress?10:8,height:showProgress?10:8,
+        borderRadius:'50%',background:showProgress?'#0088FF':'#FFF',border:'1.5px solid #FFF',
+        boxShadow:'0 0 10px rgba(0,136,255,.9)',transform:'translate(-50%,-50%)'}} />
+      {showProgress && <svg width="42" height="42" viewBox="0 0 42 42" style={{position:'absolute',inset:0,transform:'rotate(-90deg)'}}>
+        <circle cx="21" cy="21" r="18" fill="none" stroke="#0088FF" strokeWidth="4" strokeDasharray="113.1"
+          strokeDashoffset={113.1*(1-dwellProgress)} strokeLinecap="round" data-testid="eye-cursor-progress-ring" />
+      </svg>}
+    </div>;
+  }
+
+  if (isResting || isPaused || !prediction || expiredFrame === prediction.timestamp ||
+      performance.now()-prediction.timestamp > 300) {
     heldCell.current = undefined;
     return null;
   }
@@ -51,7 +83,8 @@ export const EyeCursor: React.FC<EyeCursorProps> = ({
   const isReliable = confidence.isReliable;
 
   // Reject rendering if coordinates are out of bounds
-  if (confidence.isOutOfBounds || filteredX < -20 || filteredY < -20) {
+  if ((!isReliable && confidence.systemStatus !== 'calibration_required') ||
+      confidence.isOutOfBounds || filteredX < -20 || filteredY < -20) {
     return null;
   }
 

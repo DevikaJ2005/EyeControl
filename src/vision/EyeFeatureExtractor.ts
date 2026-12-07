@@ -140,6 +140,7 @@ export class EyeFeatureExtractor {
       leftEyeHeight: leftHeight,
       leftOpenness,
       leftNormalizedIris: { x: leftNormX ?? 0.5, y: leftNormY ?? 0.5 },
+      leftCornerRelativeVertical: leftWidth > 1e-5 ? (leftIris.y - (leftInner.y + leftOuter.y) / 2) / leftWidth : 0,
 
       rightIrisCenter: { x: rightIris.x, y: rightIris.y },
       rightInnerCorner: { x: rightInner.x, y: rightInner.y },
@@ -150,8 +151,11 @@ export class EyeFeatureExtractor {
       rightEyeHeight: rightHeight,
       rightOpenness,
       rightNormalizedIris: { x: rightNormX ?? 0.5, y: rightNormY ?? 0.5 },
+      rightCornerRelativeVertical: rightWidth > 1e-5 ? (rightIris.y - (rightInner.y + rightOuter.y) / 2) / rightWidth : 0,
       hasReliableIrisGeometry: hasIris(this.LEFT_IRIS_CENTER) && hasIris(this.RIGHT_IRIS_CENTER) &&
         [leftNormX, leftNormY, rightNormX, rightNormY].every(value => value !== null),
+      leftIrisReliable: hasIris(this.LEFT_IRIS_CENTER) && leftNormX !== null && leftNormY !== null,
+      rightIrisReliable: hasIris(this.RIGHT_IRIS_CENTER) && rightNormX !== null && rightNormY !== null,
 
       normalizedIpd,
     };

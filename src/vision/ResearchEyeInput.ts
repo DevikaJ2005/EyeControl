@@ -6,6 +6,13 @@ const std = [.229, .224, .225];
 const left = [362, 263, 386, 374];
 const right = [133, 33, 159, 145];
 
+function roundToEven(value: number) {
+  const lower = Math.floor(value), fraction = value - lower;
+  if (fraction < 0.5) return lower;
+  if (fraction > 0.5) return lower + 1;
+  return lower % 2 === 0 ? lower : lower + 1;
+}
+
 export function resizeResearchRgb(source: Uint8Array, width: number, height: number, outWidth: number, outHeight: number) {
   const output = new Uint8Array(outWidth * outHeight * 3);
   for (let y = 0; y < outHeight; y++) {
@@ -17,7 +24,8 @@ export function resizeResearchRgb(source: Uint8Array, width: number, height: num
       for (let c = 0; c < 3; c++) {
         const top = source[(lowY * width + lowX) * 3 + c] * (1 - dx) + source[(lowY * width + highX) * 3 + c] * dx;
         const bottom = source[(highY * width + lowX) * 3 + c] * (1 - dx) + source[(highY * width + highX) * 3 + c] * dx;
-        output[(y * outWidth + x) * 3 + c] = Math.round(top * (1 - dy) + bottom * dy);
+      // Match OpenCV's 8-bit round-to-nearest behavior used by the research exporter.
+      output[(y * outWidth + x) * 3 + c] = roundToEven(top * (1 - dy) + bottom * dy);
       }
     }
   }
@@ -58,7 +66,7 @@ export function readResearchFrame(video: HTMLVideoElement, canvas: HTMLCanvasEle
     const [inner, outer, upper, lower] = indices.map(i => landmarks[i]);
     const width = Math.abs(inner.x - outer.x), height = Math.abs(upper.y - lower.y);
     const openness = distance(upper, lower) / Math.max(1e-5, distance(inner, outer));
-    if (openness < .085) throw new ResearchBlink('Blink or closed eye');
+    if (openness < .085) throw new ResearchBlink('Eye opening below research cutoff (possible blink or eyelid occlusion)');
     if (Math.min(width, height) <= Math.max(1e-5, .003 * faceScale)) throw new Error('Small eye span');
     const ring = landmarks.slice(iris + 1, iris + 5);
     const center = {
@@ -71,7 +79,8 @@ export function readResearchFrame(video: HTMLVideoElement, canvas: HTMLCanvasEle
     const x = (center.x - (inner.x + outer.x) / 2) / width;
     const y = (center.y - (.58 * upper.y + .42 * lower.y)) / height;
     if (Math.max(Math.abs(x), Math.abs(y)) > .8) throw new Error('Iris outside research range');
-    return { x: x + .5, y: y + .5, openness, center, rawCenter: landmarks[iris] };
+    return { x: x + .5, y: y + .5, openness, center, rawCenter: landmarks[iris],
+      cornerRelativeY: (center.y - (inner.y + outer.y) / 2) / width };
   };
   const l = eye(left, 473), r = eye(right, 468);
   const features: EyeFeatureVector = {
@@ -108,5 +117,13 @@ export function readResearchFrame(video: HTMLVideoElement, canvas: HTMLCanvasEle
       raw: cropPoint(estimate.rawCenter), used: cropPoint(estimate.center) };
   };
   const a = crop(left, l), b = crop(right, r);
-  return { features, eyes: [a.pixels, b.pixels] as const, iris: [a, b] as const };
+  return { features, eyes: [a.pixels, b.pixels] as const, iris: [a, b] as const,
+    vertical: {
+      cameraY: (l.rawCenter.y + r.rawCenter.y) / 2,
+      ringY: (l.center.y + r.center.y) / 2,
+      lidY: (l.y + r.y) / 2,
+      cornerY: .5 + (l.cornerRelativeY + r.cornerRelativeY) / 2,
+      openness: (l.openness + r.openness) / 2,
+      pitchDeg: pose.pitch * 180 / Math.PI,
+    } };
 }
